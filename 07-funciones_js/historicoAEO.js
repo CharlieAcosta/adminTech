@@ -47,6 +47,21 @@ function historicoAEO(action) {
              []       // Columnas a seleccionar
           ).then(function(data) {
             //console.log('Datos obtenidos:', data);
+
+            // Respuesta con estructura inesperada: se interrumpe sin tocar el DataTable
+            if (!Array.isArray(data)) {
+                console.error('historicoAEO: respuesta inesperada de db_select_with_filters_V2:', data);
+                sAlertAutoCloseV2(['error', 'HA OCURRIDO UN ERROR', 'Depurar en consola.', 3000]);
+                return;
+            }
+
+            // Búsqueda válida sin registros: se vacía el DataTable con el mecanismo existente
+            // (no se invoca arrayJoin ni registrosToFilas)
+            if (data.length === 0) {
+                actualizarDataTableConFiltrados('');
+                return;
+            }
+
             // Este es el keysArray equivalente en JavaScript
                 const keysArray = [
                     ['obas_id_usuario', 'usuarios', 'id_usuario', ['apellidos', 'nombres', 'nro_documento']],
@@ -60,8 +75,28 @@ function historicoAEO(action) {
                 arrayJoin(arrayRegistros, keysArray)
                     .then(resultado => {
                         //console.log('Datos procesados:', resultado.data);
+
+                        // status distinto de 'success': arrayJoin.js ya registró el error y mostró la alerta
+                        if (!resultado || resultado.status !== 'success') {
+                            console.error('historicoAEO: arrayJoin respondió con error; se interrumpe el filtrado:', resultado);
+                            return;
+                        }
+
+                        // 'success' pero sin el array de datos esperado
+                        if (!Array.isArray(resultado.data)) {
+                            console.error('historicoAEO: arrayJoin respondió sin un array en "data":', resultado);
+                            sAlertAutoCloseV2(['error', 'HA OCURRIDO UN ERROR', 'Depurar en consola.', 3000]);
+                            return;
+                        }
+
                         // Datos del array joineado (ejemplo de cómo se verían los registros).
                         const registros = resultado.data
+
+                        // Dispositivo: revertir doble/triple codificación histórica antes de generar el HTML
+                        // (pantalla y exportaciones); la BD no se modifica
+                        registros.forEach(registro => {
+                            registro.obas_dispositivo = normalizarMojibake(registro.obas_dispositivo);
+                        });
 
                         // Claves que se van a usar.
                         const claves = [
@@ -122,20 +157,24 @@ function historicoAEO(action) {
                         }, 'POST', 'ajax', "../06-funciones_php/funciones.php", 'application/json')
                             .done(function (respuesta) {
                                 //console.log('Respuesta del servidor:', respuesta); // AQUI YA TENEMOS EL HTML PARA ARMAR EL DATATABLE
+
+                                // Respuesta sin el HTML esperado (p. ej. {error: ...}): no se toca el DataTable
+                                if (!respuesta || typeof respuesta.html !== 'string') {
+                                    console.error('historicoAEO: registrosToFilas respondió sin "html":', respuesta);
+                                    sAlertAutoCloseV2(['error', 'HA OCURRIDO UN ERROR', 'Depurar en consola.', 3000]);
+                                    return;
+                                }
+
                                 actualizarDataTableConFiltrados(respuesta);
                             })
                             .fail(function (jqXHR, textStatus, errorThrown) {
+                                // registroToFilas.js ya registró el detalle y mostró la alerta: solo se deja traza
                                 console.error('Error al hacer la solicitud:', textStatus, errorThrown);
+                            });
 
-                                const alertParams = [
-                                  'error',             
-                                  'HA OCURRIDO UN ERROR', 
-                                  'Depurar en consola.',
-                                  3000,                            
-                                ];
-                                sAlertAutoCloseV2(alertParams);
-                            });                        
-                     
+                    }, (jqXHR, textStatus, errorThrown) => {
+                        // Error HTTP o JSON inválido en arrayJoin: arrayJoin.js ya registró el detalle y mostró la alerta
+                        console.error('historicoAEO: falló arrayJoin; se interrumpe el filtrado:', textStatus, errorThrown);
                     })
                     .catch(error => {
                         console.error('Error al procesar los datos:', error);
