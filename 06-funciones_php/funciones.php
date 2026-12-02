@@ -713,6 +713,20 @@ function tablaEscrituraGenericaBloqueadaFuncionesPhp($tabla): bool
     return in_array($tablaNormalizada, ['materiales_visita'], true);
 }
 
+// Tablas cuya lectura/escritura por las rutas genéricas (simpleInsertInDB() y
+// existInDBByMultipleValues()) debe usar una conexión utf8mb4. conectaDB() deja la sesión en el
+// charset del servidor (latin1): el texto UTF-8 se re-codificaba al guardarse (p. ej. 'Miño' ->
+// 'MiÃ±o' en obras_asistencia.obas_dispositivo) y, una vez guardado correctamente, una lectura
+// latin1 lo devuelve como bytes no UTF-8 que json_encode() no puede serializar. Por eso la
+// escritura y la lectura usan la MISMA política. Igual que el bloqueo anterior, se decide por la
+// tabla resuelta en el servidor; el resto de las tablas conserva el comportamiento por defecto.
+// Declarada sin function_exists() por el mismo motivo de hoisting documentado arriba.
+function tablaRequiereUtf8mb4FuncionesPhp($tabla): bool
+{
+    $tablaNormalizada = strtolower(trim((string)$tabla));
+    return in_array($tablaNormalizada, ['obras_asistencia'], true);
+}
+
 function simpleInsertInDB($tabla, $arrayColumnas, $arrayValues, $callType, $valueStatus = 'Activo'){
 
     if (tablaEscrituraGenericaBloqueadaFuncionesPhp($tabla)) {
@@ -724,6 +738,16 @@ function simpleInsertInDB($tabla, $arrayColumnas, $arrayValues, $callType, $valu
     }
 
     $db = conectaDB();
+
+    // Solo para las tablas declaradas: la escritura se hace por una conexión utf8mb4
+    if (tablaRequiereUtf8mb4FuncionesPhp($tabla) && !$db->set_charset('utf8mb4')) {
+        mysqli_close($db);
+        if ($callType !== 'ajax') {
+            return false;
+        }
+        echo json_encode(['success' => false, 'error' => 'No se pudo configurar utf8mb4 para la escritura.'], JSON_UNESCAPED_UNICODE);
+        return;
+    }
 
     if (!is_array($arrayColumnas)){$arrayColumnas = json_decode($arrayColumnas, true);}
     //var_dump($arrayColumnas); //[DEBUG PERMANENTE]
@@ -1365,6 +1389,18 @@ function existInDBByMultipleValues($tabla, $callType, $columnasDB, $valoresSearc
     // Conexión a la base de datos
     $db = conectaDB();
 
+    // Solo para las tablas declaradas: misma política de charset que su escritura (utf8mb4)
+    if (tablaRequiereUtf8mb4FuncionesPhp($tabla) && !$db->set_charset('utf8mb4')) {
+        mysqli_close($db);
+        if ($callType !== 'ajax') {
+            return false;
+        }
+        // Error explícito (no {status:false}, que el cliente interpretaría como "no existe" e insertaría)
+        http_response_code(500);
+        echo json_encode(array('error' => 'No se pudo configurar utf8mb4 para la lectura.'), JSON_UNESCAPED_UNICODE);
+        return;
+    }
+
     // Obtener la información del esquema de la tabla
     $schemaQuery = "DESCRIBE " . $tabla . ";";
     $schemaResult = $db->query($schemaQuery);
@@ -1801,18 +1837,35 @@ function arrayJoin($arrayRegistros, $keysArray, $callType = '') {
         }
     }
 
+    // Parámetros inválidos (no confundir con un conjunto válido sin registros)
+    if (!is_array($arrayRegistros) || !is_array($keysArray)) {
+        throw new Exception('Parámetros inválidos en arrayJoin: $arrayRegistros y $keysArray deben ser arrays.');
+    }
+
     // Establecer conexión a la base de datos
     $db = conectaDB();
     if (!$db) {
         throw new Exception('Error al conectar a la base de datos.');
     }
 
+    // Establecer el conjunto de caracteres a utf8mb4 (conectaDB() deja la sesión en el charset del servidor)
+    if (!$db->set_charset('utf8mb4')) {
+        throw new Exception('Error al configurar charset utf8mb4: ' . $db->error);
+    }
+
     // Recorrer $keysArray para realizar las uniones correspondientes
     foreach ($keysArray as $keyInfo) {
         list($key, $table, $comparisonColumn, $columns) = $keyInfo;
 
-        // Obtener todos los valores únicos de la clave
-        $ids = array_unique(array_column($arrayRegistros, $key));
+        // Obtener todos los valores únicos y utilizables de la clave
+        $ids = array_filter(array_unique(array_column($arrayRegistros, $key)), function ($id) {
+            return $id !== null && $id !== '';
+        });
+
+        // Sin registros o sin identificadores para unir: no hay nada que enriquecer (evita "IN ()")
+        if (empty($ids)) {
+            continue;
+        }
 
         // Construir la consulta para obtener todos los registros necesarios
         $columnList = implode(', ', array_map([$db, 'real_escape_string'], $columns));

@@ -173,6 +173,7 @@
 
 <!-- customs -->
 <script src="../07-funciones_js/cookieValidCreate.js"></script>
+<script src="../07-funciones_js/normalizarMojibake.js"></script>
 
     <script>
         document.addEventListener('DOMContentLoaded', function() {
@@ -290,7 +291,7 @@ async function procesaEnvio(codigo, dni, latitude, longitude) {
                     .then(data => {
                         let userDispositive;
                         if (!data.obas_id){
-                            userDispositive = cookieValidCreate("userDispositive", usuarioRequest.apellidos, 365);
+                            userDispositive = normalizarMojibake(cookieValidCreate("userDispositive", usuarioRequest.apellidos, 365)); // cookie histórica: se normaliza el valor, no se reescribe la cookie
                             //alert(userDispositive);
                             simpleInsertInDB(
                                 '../06-funciones_php/funciones.php',
@@ -322,7 +323,7 @@ async function procesaEnvio(codigo, dni, latitude, longitude) {
                                 )
                             .then(data => {
                                 if (!data.obas_id){
-                                    userDispositive = cookieValidCreate("userDispositive", usuarioRequest.apellidos, 365);
+                                    userDispositive = normalizarMojibake(cookieValidCreate("userDispositive", usuarioRequest.apellidos, 365)); // cookie histórica: se normaliza el valor, no se reescribe la cookie
                                     simpleInsertInDB(
                                         '../06-funciones_php/funciones.php',
                                         'obras_asistencia',
