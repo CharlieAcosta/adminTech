@@ -871,6 +871,247 @@ function abrirModalDashboardSeguimientoDesdeListado(idPrevisita) {
     cargarDashboardSeguimiento(idPrevisita);
 }
 
+// === Asignacion de agentes a un Seguimiento (persistencia inmediata, sin boton Guardar) ===
+var agentesSeguimientoXhr = null;
+var agentesSeguimientoSolicitud = 0;    // solo la ultima solicitud puede actualizar el modal
+var agentesSeguimientoOcupado = false;  // evita solicitudes duplicadas (doble clic, latencia)
+
+function agentesSeguimientoIdActual() {
+    return Number($('#modalAsignarAgentesSeguimiento').data('id')) || 0;
+}
+
+function establecerEstadoAgentesSeguimiento(mensaje, esError) {
+    const $estado = $('#agentesSeguimientoEstadoCarga');
+    $estado.removeClass('text-danger text-muted');
+    if (!mensaje) {
+        $estado.addClass('d-none').text('');
+        return;
+    }
+    $estado.removeClass('d-none').addClass(esError ? 'text-danger' : 'text-muted').text(mensaje);
+}
+
+function inicializarSelectAgentesSeguimiento() {
+    const $select = $('#agentesSeguimientoSelect');
+    if (!$select.length || $select.hasClass('select2-hidden-accessible')) {
+        return;
+    }
+
+    $select.select2({
+        theme: 'bootstrap4',
+        language: 'es',
+        width: '100%',
+        placeholder: 'Buscar por apellido y nombre...',
+        dropdownParent: $('#modalAsignarAgentesSeguimiento')
+    });
+
+    $select.on('select2:select', function (evento) {
+        asignarAgenteSeguimiento(Number(evento.params.data.id));
+    });
+}
+
+function resetearModalAgentesSeguimiento() {
+    if (agentesSeguimientoXhr) {
+        agentesSeguimientoXhr.abort();
+        agentesSeguimientoXhr = null;
+    }
+    agentesSeguimientoSolicitud++;
+    agentesSeguimientoOcupado = false;
+
+    const $modal = $('#modalAsignarAgentesSeguimiento');
+    $modal.removeData('id');
+    $modal.find('[data-agentes-field="id_previsita"]').text('-');
+    establecerEstadoAgentesSeguimiento('', false);
+
+    $('#agentesSeguimientoSelect').empty().append('<option></option>').val(null).trigger('change').prop('disabled', true);
+    $('#agentesSeguimientoBody').empty();
+    $('#agentesSeguimientoTablaWrap').addClass('d-none');
+    $('#agentesSeguimientoVacio').removeClass('d-none');
+}
+
+function renderizarAgentesSeguimiento(data) {
+    const asignados = Array.isArray(data.asignados) ? data.asignados : [];
+    const seleccionables = Array.isArray(data.seleccionables) ? data.seleccionables : [];
+    const editable = data.oc_cargada === true;
+
+    // Selector: solo agentes aun no asignados; se limpia para poder elegir otro.
+    const $select = $('#agentesSeguimientoSelect');
+    $select.empty().append('<option></option>');
+    seleccionables.forEach(function (agente) {
+        $select.append(new Option(agente.nombre, agente.id_usuario, false, false));
+    });
+    $select.val(null).trigger('change').prop('disabled', !editable);
+
+    if (!editable) {
+        establecerEstadoAgentesSeguimiento('La Orden de compra ya no esta en estado cargada: las asignaciones no se pueden modificar.', true);
+    }
+
+    // Tabla de asignados (se oculta cuando no hay registros).
+    const $cuerpo = $('#agentesSeguimientoBody');
+    if (!asignados.length) {
+        $cuerpo.empty();
+        $('#agentesSeguimientoTablaWrap').addClass('d-none');
+        $('#agentesSeguimientoVacio').removeClass('d-none');
+        return;
+    }
+
+    $cuerpo.html(asignados.map(function (fila) {
+        const inactivo = fila.activo === false ? ' <small class="text-muted">(inactivo)</small>' : '';
+        const accion = editable
+            ? `<i class="v-icon-accion text-danger p-1 fas fa-trash-alt"
+                  data-accion="quitar_agente_seguimiento"
+                  data-id-usuario="${escapeHtmlDocumentoEmitido(fila.id_usuario)}"
+                  data-nombre="${escapeHtmlDocumentoEmitido(fila.nombre)}"
+                  title="Quitar agente"></i>`
+            : '';
+
+        return `<tr>
+            <td class="text-center">${escapeHtmlDocumentoEmitido(fila.id_usuario)}</td>
+            <td>${escapeHtmlDocumentoEmitido(fila.nombre)}${inactivo}</td>
+            <td class="text-center">${accion}</td>
+        </tr>`;
+    }).join(''));
+    $('#agentesSeguimientoVacio').addClass('d-none');
+    $('#agentesSeguimientoTablaWrap').removeClass('d-none');
+}
+
+function solicitarAgentesSeguimiento(funcion, idPrevisita, idUsuario, alFinalizar) {
+    const token = ++agentesSeguimientoSolicitud;
+    const datos = { via: 'ajax', funcion: funcion, id_previsita: idPrevisita };
+    if (idUsuario) {
+        datos.id_usuario = idUsuario;
+    }
+
+    // Una respuesta de otra apertura/otro Seguimiento (token o id distintos) se descarta.
+    const esVigente = function () {
+        return token === agentesSeguimientoSolicitud && agentesSeguimientoIdActual() === Number(idPrevisita);
+    };
+
+    agentesSeguimientoXhr = $.ajax({
+        url: '../03-controller/presupuestos_guardar.php',
+        type: 'POST',
+        dataType: 'json',
+        data: datos,
+        success: function (response) {
+            if (!esVigente()) {
+                return;
+            }
+            if (response && response.ok === true && response.data) {
+                alFinalizar({ ok: true, data: response.data });
+                return;
+            }
+            alFinalizar({ ok: false, msg: (response && response.msg) || 'No se pudo completar la operacion.' });
+        },
+        error: function (xhr, estado) {
+            if (estado === 'abort' || !esVigente()) {
+                return;
+            }
+            const msg = xhr && xhr.responseJSON && xhr.responseJSON.msg
+                ? xhr.responseJSON.msg
+                : 'Error de conexion. Intente nuevamente.';
+            alFinalizar({ ok: false, msg: msg });
+        },
+        complete: function () {
+            if (token === agentesSeguimientoSolicitud) {
+                agentesSeguimientoXhr = null;
+            }
+        }
+    });
+}
+
+function consultarAgentesSeguimiento(idPrevisita) {
+    establecerEstadoAgentesSeguimiento('Cargando agentes...', false);
+    $('#agentesSeguimientoSelect').prop('disabled', true);
+
+    solicitarAgentesSeguimiento('seguimientoAgentesObtener', idPrevisita, 0, function (resultado) {
+        if (!resultado.ok) {
+            establecerEstadoAgentesSeguimiento(resultado.msg, true);
+            return;
+        }
+        establecerEstadoAgentesSeguimiento('', false);
+        renderizarAgentesSeguimiento(resultado.data);
+    });
+}
+
+function asignarAgenteSeguimiento(idUsuario) {
+    const idPrevisita = agentesSeguimientoIdActual();
+    if (!idPrevisita || !idUsuario || agentesSeguimientoOcupado) {
+        return;
+    }
+
+    agentesSeguimientoOcupado = true;
+    $('#agentesSeguimientoSelect').prop('disabled', true);
+
+    solicitarAgentesSeguimiento('seguimientoAgentesAsignar', idPrevisita, idUsuario, function (resultado) {
+        agentesSeguimientoOcupado = false;
+        if (resultado.ok) {
+            establecerEstadoAgentesSeguimiento('', false);
+            renderizarAgentesSeguimiento(resultado.data);
+            return;
+        }
+        mostrarError(escapeHtmlDocumentoEmitido(resultado.msg));
+        consultarAgentesSeguimiento(idPrevisita);
+    });
+}
+
+function quitarAgenteSeguimiento(idUsuario, nombre) {
+    const idPrevisita = agentesSeguimientoIdActual();
+    if (!idPrevisita || !idUsuario || agentesSeguimientoOcupado) {
+        return;
+    }
+
+    mostrarConfirmacion(
+        `¿Quitar a <strong>${escapeHtmlDocumentoEmitido(nombre || ('#' + idUsuario))}</strong> de este seguimiento?`,
+        function () {
+            // El modal pudo cerrarse o cambiar de Seguimiento mientras estaba la confirmacion.
+            if (agentesSeguimientoIdActual() !== idPrevisita || agentesSeguimientoOcupado) {
+                return;
+            }
+
+            agentesSeguimientoOcupado = true;
+            $('#agentesSeguimientoSelect').prop('disabled', true);
+
+            solicitarAgentesSeguimiento('seguimientoAgentesQuitar', idPrevisita, idUsuario, function (resultado) {
+                agentesSeguimientoOcupado = false;
+                if (resultado.ok) {
+                    establecerEstadoAgentesSeguimiento('', false);
+                    renderizarAgentesSeguimiento(resultado.data);
+                    return;
+                }
+                mostrarError(escapeHtmlDocumentoEmitido(resultado.msg));
+                consultarAgentesSeguimiento(idPrevisita);
+            });
+        },
+        function () {},
+        'AD',
+        'Quitar',
+        'Cancelar'
+    );
+}
+
+function abrirModalAsignarAgentesSeguimientoDesdeListado(idPrevisita) {
+    const $modal = $('#modalAsignarAgentesSeguimiento');
+    if (!$modal.length) {
+        return;
+    }
+
+    inicializarSelectAgentesSeguimiento();
+    resetearModalAgentesSeguimiento();
+
+    $modal.data('id', idPrevisita);
+    $modal.find('[data-agentes-field="id_previsita"]').text(idPrevisita || '-');
+    $modal.modal('show');
+
+    if (!idPrevisita || idPrevisita <= 0) {
+        establecerEstadoAgentesSeguimiento('No se pudieron cargar los agentes.', true);
+        return;
+    }
+
+    consultarAgentesSeguimiento(idPrevisita);
+}
+
+// Cerrar el modal descarta solicitudes en vuelo y limpia el estado (otro Seguimiento no hereda datos).
+$(document).on('hidden.bs.modal', '#modalAsignarAgentesSeguimiento', resetearModalAgentesSeguimiento);
+
 function construirHtmlAccionesHistorialPresupuesto(acciones, idPrevisita, idPresupuesto) {
     if (!Array.isArray(acciones) || !acciones.length) {
         return '';
@@ -2108,6 +2349,15 @@ function presupuestoAcciones(elemento){
             case 'dashboard_seguimiento':
                 var idPrevisitaDashboard = Number($(elemento).data('id') || $(elemento).closest('tr').data('id') || 0);
                 abrirModalDashboardSeguimientoDesdeListado(idPrevisitaDashboard);
+            break;
+
+            case 'asignar_agentes':
+                var idPrevisitaAgentes = Number($(elemento).data('id') || $(elemento).closest('tr').data('id') || 0);
+                abrirModalAsignarAgentesSeguimientoDesdeListado(idPrevisitaAgentes);
+            break;
+
+            case 'quitar_agente_seguimiento':
+                quitarAgenteSeguimiento(Number($(elemento).data('idUsuario')) || 0, String($(elemento).data('nombre') || ''));
             break;
 
             case 'pdf': // generar pdf del usuario

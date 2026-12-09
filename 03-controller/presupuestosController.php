@@ -8,6 +8,7 @@ include_once '../04-modelo/presupuestosModel.php'; //conecta a la base de datos
 include_once '../04-modelo/presupuestoIntervencionesModel.php';
 include_once '../04-modelo/presupuestoComercialLockModel.php';
 include_once '../04-modelo/ordenCompraWorkflowModel.php';
+include_once '../04-modelo/seguimientoAgentesModel.php';
 include_once '../04-modelo/pedidoMaterialesAutorizacionesModel.php';
 //////// function poblarDatableAll(columnas de la base, php o ajax, filtro){  
 
@@ -788,6 +789,18 @@ function poblarDatableAll($tds, $via, $filtro, $perfil, $deleteIcon, $rangoTiemp
 							data-id="'.$value_all_registros['id_previsita'].'"
 							data-toggle="tooltip"
 							title="Dashboard de seguimiento"></i>';
+			}
+
+			// Asignacion de agentes: solo con OC en estado "cargada" (resolver canonico) y perfil autorizado.
+			if (
+				perfilPuedeAdministrarAgentesSeguimiento($perfil)
+				&& ($estadoOrdenCompraCalculado['estado'] ?? '') === 'cargada'
+			) {
+				$filas .= '<i class="v-icon-accion text-success p-1 fa-solid fa-people-roof"
+							data-accion="asignar_agentes"
+							data-id="'.$value_all_registros['id_previsita'].'"
+							data-toggle="tooltip"
+							title="Asignar agentes"></i>';
 			}
 
 			if (in_array($perfil, $deleteIcon)){ 				

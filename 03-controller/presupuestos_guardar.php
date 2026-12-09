@@ -13,6 +13,7 @@ require_once $BASE . '/../04-modelo/presupuestoComercialLockModel.php';
 require_once $BASE . '/../04-modelo/previsitaWorkflowModel.php';
 require_once $BASE . '/../04-modelo/ordenCompraWorkflowModel.php';
 require_once $BASE . '/../04-modelo/seguimientoDashboardModel.php';
+require_once $BASE . '/../04-modelo/seguimientoAgentesModel.php';
 
 if (session_status() !== PHP_SESSION_ACTIVE) {
     session_start();
@@ -115,6 +116,35 @@ if (!function_exists('responderJsonPresupuesto')) {
         http_response_code($status);
         echo json_encode($payload, JSON_UNESCAPED_UNICODE);
         exit;
+    }
+}
+if (!function_exists('validarSolicitudAgentesSeguimiento')) {
+    // Sesion + perfil + id_previsita de la asignacion de agentes. Responde y corta si algo falla;
+    // devuelve [id_previsita, actor] (los permisos nunca se toman de lo enviado por JavaScript).
+    function validarSolicitudAgentesSeguimiento(): array
+    {
+        $idUsuario = (int)($_SESSION['usuario']['id_usuario'] ?? 0);
+        $perfil = obtenerPerfilUsuarioSolicitudPresupuesto();
+        if ($idUsuario <= 0 || $perfil === '') {
+            responderJsonPresupuesto(['ok' => false, 'msg' => 'No hay sesion de usuario activa.'], 401);
+        }
+        if (!perfilPuedeAdministrarAgentesSeguimiento($perfil)) {
+            responderJsonPresupuesto(['ok' => false, 'msg' => 'El perfil no tiene permiso para administrar agentes del seguimiento.'], 403);
+        }
+
+        $idPrevisita = leerEnteroPositivoSolicitudPresupuesto('id_previsita');
+        if ($idPrevisita === null) {
+            responderJsonPresupuesto(['ok' => false, 'msg' => 'Seguimiento invalido.'], 422);
+        }
+
+        return [
+            $idPrevisita,
+            [
+                'id_usuario' => $idUsuario,
+                'email' => (string)($_SESSION['usuario']['email'] ?? ''),
+                'perfil' => $perfil,
+            ],
+        ];
     }
 }
 if (!function_exists('metadatosPublicosDocumentoAprobadoPresupuesto')) {
@@ -828,6 +858,44 @@ try {
                 }
 
                 responderJsonPresupuesto(['ok' => true, 'data' => $datosDashboard]);
+
+            case 'seguimientoAgentesObtener':
+            case 'seguimientoAgentesAsignar':
+            case 'seguimientoAgentesQuitar':
+                // Asignacion de agentes a un Seguimiento (persistencia inmediata). Perfil, estado de la OC
+                // y agente se revalidan en el servidor en cada operacion.
+                [$idPrevisitaAgentes, $actorAgentes] = validarSolicitudAgentesSeguimiento();
+
+                $idAgenteSolicitud = null;
+                if ($funcion !== 'seguimientoAgentesObtener') {
+                    $idAgenteSolicitud = leerEnteroPositivoSolicitudPresupuesto('id_usuario');
+                    if ($idAgenteSolicitud === null) {
+                        responderJsonPresupuesto(['ok' => false, 'msg' => 'Agente invalido.'], 422);
+                    }
+                }
+
+                try {
+                    if ($funcion === 'seguimientoAgentesAsignar') {
+                        $resultadoAgentes = seguimientoAgentesAsignar($idPrevisitaAgentes, $idAgenteSolicitud, $actorAgentes);
+                    } elseif ($funcion === 'seguimientoAgentesQuitar') {
+                        $resultadoAgentes = seguimientoAgentesQuitar($idPrevisitaAgentes, $idAgenteSolicitud, $actorAgentes);
+                    } else {
+                        $resultadoAgentes = seguimientoAgentesObtener($idPrevisitaAgentes);
+                    }
+                } catch (Throwable $eAgentes) {
+                    error_log($funcion . ': ' . $eAgentes->getMessage());
+                    responderJsonPresupuesto(['ok' => false, 'msg' => 'No se pudo completar la operacion con los agentes.'], 500);
+                }
+
+                if (empty($resultadoAgentes['ok'])) {
+                    responderJsonPresupuesto(['ok' => false, 'msg' => (string)$resultadoAgentes['msg']], (int)$resultadoAgentes['status']);
+                }
+
+                responderJsonPresupuesto([
+                    'ok' => true,
+                    'msg' => (string)$resultadoAgentes['msg'],
+                    'data' => $resultadoAgentes['data'],
+                ]);
 
             default:
                 throw new RuntimeException('Funcion no soportada: ' . $funcion);

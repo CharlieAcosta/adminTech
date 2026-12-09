@@ -709,8 +709,17 @@ function existInDB($tabla, $columnaDB, $valueSearch, $callType, $valueStatus) {
 // dispatcher puede invocarlas aunque esten definidas mas abajo en el archivo.
 function tablaEscrituraGenericaBloqueadaFuncionesPhp($tabla): bool
 {
-    $tablaNormalizada = strtolower(trim((string)$tabla));
-    return in_array($tablaNormalizada, ['materiales_visita'], true);
+    // Falla de forma segura: el nombre de tabla se concatena crudo en el SQL de las cuatro rutas
+    // genericas de escritura, asi que solo se acepta un identificador simple ASCII (letras, digitos
+    // y guion bajo; no empieza con digito; hasta 64 caracteres). Cualquier otro valor (no string,
+    // vacio, con espacios, comillas, calificador de base, comentario, alias, Unicode, salto de
+    // linea final, etc.) se considera bloqueado. La entrada NO se limpia ni se transforma.
+    if (!is_string($tabla) || preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,63}\z/D', $tabla) !== 1) {
+        return true;
+    }
+
+    // seguimiento_agentes solo se escribe desde seguimientoAgentesModel (valida perfil, OC y agente).
+    return in_array(strtolower($tabla), ['materiales_visita', 'seguimiento_agentes'], true);
 }
 
 function simpleInsertInDB($tabla, $arrayColumnas, $arrayValues, $callType, $valueStatus = 'Activo'){
