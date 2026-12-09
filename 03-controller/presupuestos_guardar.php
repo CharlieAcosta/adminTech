@@ -14,6 +14,7 @@ require_once $BASE . '/../04-modelo/previsitaWorkflowModel.php';
 require_once $BASE . '/../04-modelo/ordenCompraWorkflowModel.php';
 require_once $BASE . '/../04-modelo/seguimientoDashboardModel.php';
 require_once $BASE . '/../04-modelo/seguimientoAgentesModel.php';
+require_once $BASE . '/../04-modelo/seguimientoObraModel.php';
 
 if (session_status() !== PHP_SESSION_ACTIVE) {
     session_start();
@@ -895,6 +896,44 @@ try {
                     'ok' => true,
                     'msg' => (string)$resultadoAgentes['msg'],
                     'data' => $resultadoAgentes['data'],
+                ]);
+
+            case 'seguimientoObraObtener':
+            case 'seguimientoObraAsignar':
+            case 'seguimientoObraQuitar':
+                // Asignacion de UNA obra a un Seguimiento (persistencia inmediata). Misma validacion de
+                // sesion/perfil/id que la asignacion de agentes; OC, obra y cardinalidad se revalidan en el modelo.
+                [$idPrevisitaObra, $actorObra] = validarSolicitudAgentesSeguimiento();
+
+                $idObraSolicitud = null;
+                if ($funcion !== 'seguimientoObraObtener') {
+                    $idObraSolicitud = leerEnteroPositivoSolicitudPresupuesto('id_obra');
+                    if ($idObraSolicitud === null) {
+                        responderJsonPresupuesto(['ok' => false, 'msg' => 'Obra invalida.'], 422);
+                    }
+                }
+
+                try {
+                    if ($funcion === 'seguimientoObraAsignar') {
+                        $resultadoObra = seguimientoObraAsignar($idPrevisitaObra, $idObraSolicitud, $actorObra);
+                    } elseif ($funcion === 'seguimientoObraQuitar') {
+                        $resultadoObra = seguimientoObraQuitar($idPrevisitaObra, $idObraSolicitud, $actorObra);
+                    } else {
+                        $resultadoObra = seguimientoObraObtener($idPrevisitaObra);
+                    }
+                } catch (Throwable $eObra) {
+                    error_log($funcion . ': ' . $eObra->getMessage());
+                    responderJsonPresupuesto(['ok' => false, 'msg' => 'No se pudo completar la operacion con la obra.'], 500);
+                }
+
+                if (empty($resultadoObra['ok'])) {
+                    responderJsonPresupuesto(['ok' => false, 'msg' => (string)$resultadoObra['msg']], (int)$resultadoObra['status']);
+                }
+
+                responderJsonPresupuesto([
+                    'ok' => true,
+                    'msg' => (string)$resultadoObra['msg'],
+                    'data' => $resultadoObra['data'],
                 ]);
 
             default:

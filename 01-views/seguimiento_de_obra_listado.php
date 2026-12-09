@@ -342,7 +342,7 @@ if ($estadoOrdenCompraInicialSeguimiento === 'pendientes_previsita') {
   <?php include '../01-views/layout/footer_layout.php';?>
   <?php include '../01-views/modals/modal_historial_presupuesto.php'; ?>
   <?php include '../01-views/modals/modal_dashboard_seguimiento.php'; ?>
-  <?php if (perfilPuedeAdministrarAgentesSeguimiento($_SESSION['usuario']['perfil'] ?? null)) { include '../01-views/modals/modal_asignar_agentes_seguimiento.php'; } ?>
+  <?php if (perfilPuedeAdministrarAgentesSeguimiento($_SESSION['usuario']['perfil'] ?? null)) { include '../01-views/modals/modal_asignar_agentes_seguimiento.php'; include '../01-views/modals/modal_asignar_obra_seguimiento.php'; } ?>
   <?php include '../01-views/modals/modal_documentos_emitidos_presupuesto.php'; ?>
   <?php include '../01-views/modals/modal_enviar_documento_emitido_presupuesto.php'; ?>
 

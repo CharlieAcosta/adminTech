@@ -718,8 +718,9 @@ function tablaEscrituraGenericaBloqueadaFuncionesPhp($tabla): bool
         return true;
     }
 
-    // seguimiento_agentes solo se escribe desde seguimientoAgentesModel (valida perfil, OC y agente).
-    return in_array(strtolower($tabla), ['materiales_visita', 'seguimiento_agentes'], true);
+    // seguimiento_agentes y seguimiento_obras solo se escriben desde seguimientoAgentesModel /
+    // seguimientoObraModel (validan perfil, OC, agente/obra y cardinalidad).
+    return in_array(strtolower($tabla), ['materiales_visita', 'seguimiento_agentes', 'seguimiento_obras'], true);
 }
 
 function simpleInsertInDB($tabla, $arrayColumnas, $arrayValues, $callType, $valueStatus = 'Activo'){

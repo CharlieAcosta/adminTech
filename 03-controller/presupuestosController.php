@@ -9,6 +9,7 @@ include_once '../04-modelo/presupuestoIntervencionesModel.php';
 include_once '../04-modelo/presupuestoComercialLockModel.php';
 include_once '../04-modelo/ordenCompraWorkflowModel.php';
 include_once '../04-modelo/seguimientoAgentesModel.php';
+include_once '../04-modelo/seguimientoObraModel.php';
 include_once '../04-modelo/pedidoMaterialesAutorizacionesModel.php';
 //////// function poblarDatableAll(columnas de la base, php o ajax, filtro){  
 
@@ -387,6 +388,10 @@ function poblarDatableAll($tds, $via, $filtro, $perfil, $deleteIcon, $rangoTiemp
 
    $origenFechaRango = $esBandejaOrdenCompraAdministrativa ? 'previsita_oc' : 'previsita';
    $all_registros = modGetAllRegistros($filtro, $rangoTiempo, $busqueda, $origenFechaRango);
+   // Color de los iconos de asignacion (agentes / obra): una consulta agrupada por render, no por fila.
+   $indicadoresAsignacion = perfilPuedeAdministrarAgentesSeguimiento($perfil)
+      ? seguimientoAsignacionesIndicadores()
+      : ['agentes' => [], 'obras' => []];
 
    // Filtro "Aut. pend.": seguimientos con autorizacion de Pedido de materiales pendiente.
    // Solo lo aplican los perfiles que ven la alerta en el panel (consulta; no otorga permiso de autorizar).
@@ -796,11 +801,21 @@ function poblarDatableAll($tds, $via, $filtro, $perfil, $deleteIcon, $rangoTiemp
 				perfilPuedeAdministrarAgentesSeguimiento($perfil)
 				&& ($estadoOrdenCompraCalculado['estado'] ?? '') === 'cargada'
 			) {
-				$filas .= '<i class="v-icon-accion text-success p-1 fa-solid fa-people-roof"
+				// Verde = hay asignacion persistida; amarillo = sin asignacion. Indicadores independientes.
+				$claseAgentes = isset($indicadoresAsignacion['agentes'][(int)$value_all_registros['id_previsita']]) ? 'text-success' : 'text-warning';
+				$claseObra = isset($indicadoresAsignacion['obras'][(int)$value_all_registros['id_previsita']]) ? 'text-success' : 'text-warning';
+
+				$filas .= '<i class="v-icon-accion '.$claseAgentes.' p-1 fa-solid fa-people-roof"
 							data-accion="asignar_agentes"
 							data-id="'.$value_all_registros['id_previsita'].'"
 							data-toggle="tooltip"
 							title="Asignar agentes"></i>';
+
+				$filas .= '<i class="v-icon-accion '.$claseObra.' p-1 fa-solid fa-location-dot"
+							data-accion="asignar_obra"
+							data-id="'.$value_all_registros['id_previsita'].'"
+							data-toggle="tooltip"
+							title="Asignaci&oacute;n de obra"></i>';
 			}
 
 			if (in_array($perfil, $deleteIcon)){ 				
