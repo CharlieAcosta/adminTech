@@ -436,37 +436,30 @@ if (!function_exists('seguimientoObraActualizarFechaFinalizacion')) {
     }
 }
 
-if (!function_exists('seguimientoAsignacionesIndicadores')) {
+if (!function_exists('seguimientoObraIndicadores')) {
     /**
-     * Indicadores para colorear los iconos del listado (verde = hay asignacion persistida).
-     * Dos consultas agrupadas por render, nunca por fila. Si aun no existe alguna tabla
-     * (migracion pendiente) o falla la consulta, ese indicador queda vacio: no rompe el listado.
+     * Una lectura de vinculaciones por listado, nunca por fila. Ante un fallo, devuelve un mapa vacio.
      */
-    function seguimientoAsignacionesIndicadores(): array
+    function seguimientoObraIndicadores(): array
     {
-        $indicadores = ['agentes' => [], 'obras' => []];
+        $indicadores = [];
 
         try {
             $db = seguimientoAgentesAbrirConexion();
         } catch (Throwable $e) {
-            error_log('seguimientoAsignacionesIndicadores: ' . $e->getMessage());
+            error_log('seguimientoObraIndicadores: ' . $e->getMessage());
 
             return $indicadores;
         }
 
         try {
-            if (tabla_existe($db, 'seguimiento_agentes')) {
-                foreach (seguimientoAgentesEjecutarFilas($db, 'SELECT DISTINCT id_previsita FROM seguimiento_agentes') as $fila) {
-                    $indicadores['agentes'][(int)$fila['id_previsita']] = true;
-                }
-            }
             if (tabla_existe($db, 'seguimiento_obras')) {
                 foreach (seguimientoAgentesEjecutarFilas($db, 'SELECT id_previsita FROM seguimiento_obras') as $fila) {
-                    $indicadores['obras'][(int)$fila['id_previsita']] = true;
+                    $indicadores[(int)$fila['id_previsita']] = true;
                 }
             }
         } catch (Throwable $e) {
-            error_log('seguimientoAsignacionesIndicadores: ' . $e->getMessage());
+            error_log('seguimientoObraIndicadores: ' . $e->getMessage());
         } finally {
             mysqli_close($db);
         }

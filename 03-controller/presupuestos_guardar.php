@@ -120,7 +120,7 @@ if (!function_exists('responderJsonPresupuesto')) {
     }
 }
 if (!function_exists('validarSolicitudAgentesSeguimiento')) {
-    // Sesion + perfil + id_previsita de la asignacion de agentes. Responde y corta si algo falla;
+    // Validador compartido conservado para administrar la obra del Seguimiento. Responde y corta si algo falla;
     // devuelve [id_previsita, actor] (los permisos nunca se toman de lo enviado por JavaScript).
     function validarSolicitudAgentesSeguimiento(): array
     {
@@ -863,47 +863,14 @@ try {
             case 'seguimientoAgentesObtener':
             case 'seguimientoAgentesAsignar':
             case 'seguimientoAgentesQuitar':
-                // Asignacion de agentes a un Seguimiento (persistencia inmediata). Perfil, estado de la OC
-                // y agente se revalidan en el servidor en cada operacion.
-                [$idPrevisitaAgentes, $actorAgentes] = validarSolicitudAgentesSeguimiento();
-
-                $idAgenteSolicitud = null;
-                if ($funcion !== 'seguimientoAgentesObtener') {
-                    $idAgenteSolicitud = leerEnteroPositivoSolicitudPresupuesto('id_usuario');
-                    if ($idAgenteSolicitud === null) {
-                        responderJsonPresupuesto(['ok' => false, 'msg' => 'Agente invalido.'], 422);
-                    }
-                }
-
-                try {
-                    if ($funcion === 'seguimientoAgentesAsignar') {
-                        $resultadoAgentes = seguimientoAgentesAsignar($idPrevisitaAgentes, $idAgenteSolicitud, $actorAgentes);
-                    } elseif ($funcion === 'seguimientoAgentesQuitar') {
-                        $resultadoAgentes = seguimientoAgentesQuitar($idPrevisitaAgentes, $idAgenteSolicitud, $actorAgentes);
-                    } else {
-                        $resultadoAgentes = seguimientoAgentesObtener($idPrevisitaAgentes);
-                    }
-                } catch (Throwable $eAgentes) {
-                    error_log($funcion . ': ' . $eAgentes->getMessage());
-                    responderJsonPresupuesto(['ok' => false, 'msg' => 'No se pudo completar la operacion con los agentes.'], 500);
-                }
-
-                if (empty($resultadoAgentes['ok'])) {
-                    responderJsonPresupuesto(['ok' => false, 'msg' => (string)$resultadoAgentes['msg']], (int)$resultadoAgentes['status']);
-                }
-
-                responderJsonPresupuesto([
-                    'ok' => true,
-                    'msg' => (string)$resultadoAgentes['msg'],
-                    'data' => $resultadoAgentes['data'],
-                ]);
+                responderJsonPresupuesto(['ok' => false, 'msg' => 'La asignacion manual de agentes fue retirada.'], 410);
 
             case 'seguimientoObraObtener':
             case 'seguimientoObraAsignar':
             case 'seguimientoObraQuitar':
             case 'seguimientoObraActualizarFecha':
-                // Asignacion de UNA obra a un Seguimiento (persistencia inmediata). Misma validacion de
-                // sesion/perfil/id que la asignacion de agentes; OC, obra y cardinalidad se revalidan en el modelo.
+                // Asignacion de UNA obra a un Seguimiento (persistencia inmediata).
+                // La sesion, el perfil y el identificador se validan antes de llamar al modelo.
                 // seguimientoObraActualizarFecha: fecha de finalizacion opcional de la obra vinculada (vacia = borrar).
                 [$idPrevisitaObra, $actorObra] = validarSolicitudAgentesSeguimiento();
 

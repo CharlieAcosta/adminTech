@@ -15,7 +15,7 @@
 //   - Solo cuentan 12 codigos de trabajo; el multiplicador (paga) se lee de novedad_codigos_2.
 //   - Jornales de una obra = equivalente de la novedad * segundos en la obra / segundos en todas las obras efectivas.
 //   - Lo que no puede imputarse con certeza queda PENDIENTE (no se descuenta del saldo ni se reparte).
-//   - Se usan las asignaciones (agentes y obra) vigentes para todo el periodo.
+//   - La obra vinculada fija el alcance. Cada agente-fecha requiere un fichaje en esa obra.
 
 require_once __DIR__ . '/seguimientoAgentesModel.php';
 
@@ -49,8 +49,6 @@ if (!function_exists('seguimientoJornalesMotivosPendiente')) {
         return [
             'conflicto_novedades',
             'multiplicador_inconsistente',
-            'sin_aeo',
-            'solo_taller',
             'fichajes_incompletos',
             'fichajes_invalidos',
             'superposicion',
@@ -155,7 +153,7 @@ if (!function_exists('seguimientoJornalesSegundos')) {
 if (!function_exists('seguimientoJornalesNormalizarFichaje')) {
     /**
      * Fila de obras_asistencia => ['obra' => int, 'estado' => 'Entrada'|'Salida', 'seg' => int],
-     * o ['invalido' => true] si le falta obra, estado u hora utilizable.
+     * o ['obra' => int, 'invalido' => true] si le falta obra, estado u hora utilizable.
      */
     function seguimientoJornalesNormalizarFichaje(array $fila): array
     {
@@ -164,7 +162,7 @@ if (!function_exists('seguimientoJornalesNormalizarFichaje')) {
         $seg = seguimientoJornalesSegundos($fila['obas_hora'] ?? null);
 
         if ($obra <= 0 || ($estado !== 'Entrada' && $estado !== 'Salida') || $seg === null) {
-            return ['invalido' => true];
+            return ['obra' => $obra, 'invalido' => true];
         }
 
         return ['obra' => $obra, 'estado' => $estado, 'seg' => $seg];
@@ -253,8 +251,18 @@ if (!function_exists('seguimientoJornalesAnalizarFichajesDia')) {
         $duplicados = 0;
         $invalidos = 0;
         $taller = 0;
+        $obrasConFichajes = [];
 
         foreach ($fichajes as $fichaje) {
+            $obra = (int)($fichaje['obra'] ?? 0);
+            if ($obra === $tallerId) {
+                $taller++;
+                continue;
+            }
+            if ($obra > 0) {
+                // Un fichaje invalido con obra conocida es evidencia de relevancia, no de consumo.
+                $obrasConFichajes[$obra] = true;
+            }
             if (!empty($fichaje['invalido'])) {
                 $invalidos++;
                 continue;
@@ -267,11 +275,7 @@ if (!function_exists('seguimientoJornalesAnalizarFichajesDia')) {
             $vistos[$clave] = true;
             $total++;
 
-            if ($tallerId !== null && (int)$fichaje['obra'] === $tallerId) {
-                $taller++;
-                continue;
-            }
-            $porObra[(int)$fichaje['obra']][] = ['estado' => $fichaje['estado'], 'seg' => $fichaje['seg']];
+            $porObra[$obra][] = ['estado' => $fichaje['estado'], 'seg' => $fichaje['seg']];
         }
 
         $obras = [];
@@ -285,6 +289,7 @@ if (!function_exists('seguimientoJornalesAnalizarFichajesDia')) {
             'taller' => $taller,
             'duplicados' => $duplicados,
             'invalidos_estructurales' => $invalidos,
+            'obras_con_fichajes' => $obrasConFichajes,
             'obras' => $obras,
         ];
     }
@@ -446,21 +451,15 @@ if (!function_exists('seguimientoJornalesClasificarJornada')) {
     {
         $estadoNovedad = (string)($novedad['estado'] ?? 'sin_novedad');
         $omitir = ['accion' => 'omitir', 'motivo' => null, 'equivalente' => null, 'proporcion' => null, 'indeterminado' => false];
-        if ($estadoNovedad === 'sin_novedad' || $estadoNovedad === 'no_computable') {
+        if (!isset($analisis['obras_con_fichajes'][$idObra]) || $estadoNovedad === 'sin_novedad' || $estadoNovedad === 'no_computable') {
             return $omitir;
         }
 
-        // 1) Relevancia: la jornada solo atañe al Seguimiento si hay presencia en su obra o si la ubicacion es desconocida.
+        // 1) Evaluar la presencia solo cuando hay un fichaje en la obra en esta jornada.
         $motivoPresencia = null;
         $proporcion = null;
         if ($analisis['invalidos_estructurales'] > 0) {
             $motivoPresencia = 'fichajes_invalidos';
-        } elseif ($analisis['total'] === 0) {
-            $motivoPresencia = 'sin_aeo';
-        } elseif (!$analisis['obras']) {
-            $motivoPresencia = 'solo_taller';
-        } elseif (!isset($analisis['obras'][$idObra])) {
-            return $omitir; // trabajo valido exclusivamente en otra obra
         } else {
             $presencia = seguimientoJornalesEvaluarPresencia($analisis['obras'], $idObra);
             if ($presencia['ok']) {
@@ -562,7 +561,7 @@ if (!function_exists('seguimientoJornalesImputar')) {
      *   'novedades'    => [id_usuario => [fecha => [codigos...]]],
      *   'fichajes'     => [id_usuario => [fecha => [fichajes normalizados...]]],
      *   'multiplicadores' => [CODIGO => paga],
-     *   'otros'        => [ ['id_previsita' => int, 'inicio' => 'Y-m-d', 'fin' => 'Y-m-d', 'agentes' => [id_usuario => true]], ... ]
+     *   'otros'        => [ ['id_previsita' => int, 'inicio' => 'Y-m-d', 'fin' => 'Y-m-d'], ... ]
      * ]  (otros = demas Seguimientos con la MISMA obra, para detectar doble imputacion D7)
      */
     function seguimientoJornalesImputar(array $e): array
@@ -623,9 +622,9 @@ if (!function_exists('seguimientoJornalesImputar')) {
                 if ($res['accion'] === 'imputar') {
                     $jornales = (float)$res['equivalente'] * (float)$res['proporcion'];
 
-                    // D7: otro Seguimiento con la misma obra, el mismo agente y la misma fecha en su periodo.
+                    // D7: la misma jornada de esta obra cae en el periodo de otro Seguimiento.
                     foreach ($e['otros'] ?? [] as $otro) {
-                        if (isset($otro['agentes'][$idAgente]) && $fecha >= $otro['inicio'] && $fecha <= $otro['fin']) {
+                        if ($fecha >= $otro['inicio'] && $fecha <= $otro['fin']) {
                             $seguimientosConflicto[] = (int)$otro['id_previsita'];
                         }
                     }
@@ -772,12 +771,12 @@ if (!function_exists('seguimientoJornalesMensajeEstado')) {
             'migracion_pendiente' => 'Falta ejecutar la migracion que agrega la fecha de finalizacion.',
             'sin_presupuesto' => 'El seguimiento no tiene presupuesto vigente.',
             'sin_obra' => 'El seguimiento no tiene una obra asignada.',
-            'sin_agentes' => 'El seguimiento no tiene agentes asignados.',
             'sin_oc' => 'El seguimiento no tiene una Orden de compra historica que defina su inicio.',
             'periodo_invalido' => 'El periodo de contabilizacion es invalido (la finalizacion es anterior al inicio).',
             'obra_taller' => 'La obra asignada es el taller: el taller no se computa como obra efectiva.',
             'taller_no_configurado' => 'No se pudo identificar la obra del taller en este entorno.',
-            'sin_registros' => 'No hay novedades ni fichajes de los agentes asignados en el periodo.',
+            'sin_registros' => 'No se encontraron fichajes en la obra durante el periodo.',
+            'sin_jornales' => 'Hay fichajes en la obra, pero no se encontraron jornales imputables en el periodo.',
             'error' => 'No se pudo calcular los jornales utilizados.',
         ];
 
@@ -799,23 +798,60 @@ if (!function_exists('seguimientoJornalesNoDisponible')) {
 
 if (!function_exists('seguimientoJornalesCalcularPeriodoEnConexion')) {
     /**
-     * Lee novedades, fichajes y Seguimientos relacionados para una asignacion y un periodo ya resueltos, e imputa.
-     * Separada de la lectura de asignaciones para poder validar el calculo con datos reales sin crear asignaciones.
-     * Constante de consultas (multiplicadores, novedades, fichajes, otros Seguimientos), todas SELECT.
+     * Descubre agentes por asistencia, lee sus fichajes y novedades y calcula la imputacion para obra y periodo.
+     * Cantidad fija de consultas si hay actividad, todas SELECT. Permite consultar otros periodos sin persistirlos.
      *
      * @param array $obra    ['id_obra' => int, 'nombre' => string]
-     * @param array $agentes lista de ['id_usuario' => int, 'nombre' => string]
      * @param array $periodo resultado ok de seguimientoJornalesResolverPeriodo()
      */
-    function seguimientoJornalesCalcularPeriodoEnConexion(mysqli $db, int $idPrevisita, array $obra, array $agentes, array $periodo, int $tallerId, ?string $hoy = null): array
+    function seguimientoJornalesCalcularPeriodoEnConexion(mysqli $db, int $idPrevisita, array $obra, array $periodo, int $tallerId, ?string $hoy = null): array
     {
         $hoy = $hoy ?: date('Y-m-d');
-        $respuesta = seguimientoJornalesRespuestaBase('error', seguimientoJornalesMensajeEstado('error'));
         $idObra = (int)$obra['id_obra'];
         $parcial = [
             'obra' => $obra,
             'periodo' => ['inicio' => $periodo['inicio'], 'fin' => $periodo['fin'], 'fin_informada' => $periodo['fin_informada']],
         ];
+
+        // D8: la subconsulta descubre agentes en la obra y el periodo. La consulta exterior recupera
+        // todas sus obras, con un dia adicional en cada extremo para detectar cruces de medianoche.
+        $diaPosterior = (new DateTimeImmutable($periodo['fin']))->modify('+1 day')->format('Y-m-d');
+        $filasFichajes = seguimientoAgentesEjecutarFilas(
+            $db,
+            "
+            SELECT a.obas_id_usuario, u.apellidos, u.nombres, a.obas_obra_id, a.obas_fecha, a.obas_hora, a.obas_estado
+            FROM (
+                SELECT DISTINCT obas_id_usuario
+                FROM obras_asistencia
+                WHERE obas_obra_id = ? AND obas_fecha BETWEEN ? AND ?
+                  AND obas_id_usuario > 0
+                  AND (obas_log_accion IS NULL OR obas_log_accion <> 'delete')
+            ) candidatos
+            INNER JOIN obras_asistencia a ON a.obas_id_usuario = candidatos.obas_id_usuario
+            LEFT JOIN usuarios u ON u.id_usuario = a.obas_id_usuario
+            WHERE a.obas_fecha BETWEEN ? AND ?
+              AND (a.obas_log_accion IS NULL OR a.obas_log_accion <> 'delete')
+            ORDER BY (u.apellidos IS NULL) ASC, u.apellidos ASC, u.nombres ASC, a.obas_id_usuario ASC
+            ",
+            'issss',
+            [$idObra, $periodo['inicio'], $periodo['fin'], seguimientoJornalesFechaAnterior($periodo['inicio']), $diaPosterior]
+        );
+        if (!$filasFichajes) {
+            return seguimientoJornalesNoDisponible('sin_registros', $parcial);
+        }
+
+        $agentes = [];
+        $fichajes = [];
+        $fichajesEnPeriodo = 0;
+        foreach ($filasFichajes as $fila) {
+            $idUsuario = (int)$fila['obas_id_usuario'];
+            $agentes[$idUsuario] ??= ['id_usuario' => $idUsuario, 'nombre' => seguimientoAgentesNombre($fila, $idUsuario)];
+            $fecha = (string)$fila['obas_fecha'];
+            $fichajes[$idUsuario][$fecha][] = seguimientoJornalesNormalizarFichaje($fila);
+            if ($fecha >= $periodo['inicio'] && $fecha <= $periodo['fin']) {
+                $fichajesEnPeriodo++;
+            }
+        }
 
         // Multiplicadores vigentes (paga) por codigo normalizado: sin JOIN con las novedades (evita multiplicar filas).
         $multiplicadores = [];
@@ -823,7 +859,7 @@ if (!function_exists('seguimientoJornalesCalcularPeriodoEnConexion')) {
             $multiplicadores[seguimientoJornalesNormalizarCodigo($fila['codigo'])] = $fila['paga'];
         }
 
-        $idsAgentes = array_column($agentes, 'id_usuario');
+        $idsAgentes = array_keys($agentes);
         $marcas = seguimientoJornalesPlaceholders(count($idsAgentes));
         $tiposIds = str_repeat('i', count($idsAgentes));
 
@@ -843,32 +879,13 @@ if (!function_exists('seguimientoJornalesCalcularPeriodoEnConexion')) {
             $novedades[(int)$fila['id_usuario']][(string)$fila['fecha']][] = (string)$fila['novedad_codigo'];
         }
 
-        // Todos los fichajes validos de esos agentes (sin filtrar por obra), desde un dia antes para detectar cruces.
-        $fichajes = [];
-        $filasFichajes = seguimientoAgentesEjecutarFilas(
-            $db,
-            "
-            SELECT obas_id_usuario, obas_obra_id, DATE_FORMAT(obas_fecha, '%Y-%m-%d') AS obas_fecha, obas_hora, obas_estado
-            FROM obras_asistencia
-            WHERE obas_id_usuario IN ($marcas)
-              AND obas_fecha BETWEEN ? AND ?
-              AND (obas_log_accion IS NULL OR obas_log_accion <> 'delete')
-            ",
-            $tiposIds . 'ss',
-            array_merge($idsAgentes, [seguimientoJornalesFechaAnterior($periodo['inicio']), $periodo['fin']])
-        );
-        foreach ($filasFichajes as $fila) {
-            $fichajes[(int)$fila['obas_id_usuario']][(string)$fila['obas_fecha']][] = seguimientoJornalesNormalizarFichaje($fila);
-        }
-
-        // D7: otros Seguimientos (no eliminados) con la misma obra y agentes en comun, con su periodo D1/D2.
+        // D7: otros Seguimientos de la misma obra con un inicio historico, cualquiera sea el estado actual de su OC.
         $otros = [];
         $filasOtros = seguimientoAgentesEjecutarFilas(
             $db,
             "
-            SELECT so.id_previsita, so.fecha_finalizacion, sa.id_usuario, oc.inicio
+            SELECT so.id_previsita, so.fecha_finalizacion, oc.inicio
             FROM seguimiento_obras so
-            INNER JOIN seguimiento_agentes sa ON sa.id_previsita = so.id_previsita
             INNER JOIN (
                 SELECT id_previsita, DATE(MIN(created_at)) AS inicio
                 FROM ordenes_compra
@@ -878,10 +895,9 @@ if (!function_exists('seguimientoJornalesCalcularPeriodoEnConexion')) {
             WHERE so.id_obra = ?
               AND so.id_previsita <> ?
               AND UPPER(TRIM(p.estado_visita)) <> 'ELIMINADA'
-              AND sa.id_usuario IN ($marcas)
             ",
-            'ii' . $tiposIds,
-            array_merge([$idObra, $idPrevisita], $idsAgentes)
+            'ii',
+            [$idObra, $idPrevisita]
         );
         foreach ($filasOtros as $fila) {
             $otroPeriodo = seguimientoJornalesResolverPeriodo(
@@ -892,11 +908,7 @@ if (!function_exists('seguimientoJornalesCalcularPeriodoEnConexion')) {
             if (!$otroPeriodo['ok']) {
                 continue;
             }
-            $idOtro = (int)$fila['id_previsita'];
-            if (!isset($otros[$idOtro])) {
-                $otros[$idOtro] = ['id_previsita' => $idOtro, 'inicio' => $otroPeriodo['inicio'], 'fin' => $otroPeriodo['fin'], 'agentes' => []];
-            }
-            $otros[$idOtro]['agentes'][(int)$fila['id_usuario']] = true;
+            $otros[] = ['id_previsita' => (int)$fila['id_previsita'], 'inicio' => $otroPeriodo['inicio'], 'fin' => $otroPeriodo['fin']];
         }
 
         $resultado = seguimientoJornalesImputar([
@@ -909,32 +921,14 @@ if (!function_exists('seguimientoJornalesCalcularPeriodoEnConexion')) {
             'novedades' => $novedades,
             'fichajes' => $fichajes,
             'multiplicadores' => $multiplicadores,
-            'otros' => array_values($otros),
+            'otros' => $otros,
         ]);
-
-        // Fichajes del periodo (sin el dia previo agregado solo para detectar cruces).
-        $fichajesEnPeriodo = 0;
-        foreach ($fichajes as $porFecha) {
-            foreach ($porFecha as $fecha => $lista) {
-                if ($fecha >= $periodo['inicio']) {
-                    $fichajesEnPeriodo += count($lista);
-                }
-            }
-        }
-        $totalNovedadesPeriodo = 0;
-        foreach ($novedades as $porFecha) {
-            foreach ($porFecha as $lista) {
-                $totalNovedadesPeriodo += count($lista);
-            }
-        }
-        $registros = ['novedades' => $totalNovedadesPeriodo, 'fichajes' => $fichajesEnPeriodo];
-
-        if ($registros['novedades'] === 0 && $registros['fichajes'] === 0) {
-            return seguimientoJornalesNoDisponible('sin_registros', $parcial + ['registros' => $registros]);
-        }
 
         $agentesSalida = [];
         foreach ($resultado['agentes'] as $agente) {
+            if ($agente['jornadas_imputadas'] === 0 && $agente['pendientes_cuantificables']['jornadas'] === 0 && $agente['jornadas_indeterminadas'] === 0) {
+                continue;
+            }
             $agentesSalida[] = [
                 'id_usuario' => $agente['id_usuario'],
                 'nombre' => $agente['nombre'],
@@ -969,16 +963,18 @@ if (!function_exists('seguimientoJornalesCalcularPeriodoEnConexion')) {
         $seguimientosConflicto = array_values(array_unique($seguimientosConflicto));
         sort($seguimientosConflicto);
 
-        return array_merge($respuesta, $parcial, [
-            'estado' => 'disponible',
+        $estado = $agentesSalida ? 'disponible' : 'sin_jornales';
+
+        return array_merge($parcial, [
+            'estado' => $estado,
             'disponible' => true,
-            'mensaje' => '',
+            'mensaje' => seguimientoJornalesMensajeEstado($estado),
             'utilizados' => seguimientoJornalesRedondear($resultado['utilizados_raw']),
             'utilizados_exactos' => (float)$resultado['utilizados_raw'],
             'agentes' => $agentesSalida,
             'pendientes' => $pendientes,
             'seguimientos_en_conflicto' => $seguimientosConflicto,
-            'registros' => $registros,
+            'registros' => ['novedades' => $resultado['conteos']['novedades'], 'fichajes' => $fichajesEnPeriodo],
         ]);
     }
 }
@@ -996,13 +992,12 @@ if (!function_exists('seguimientoJornalesCalcularEnConexion')) {
         try {
             if (
                 !tabla_existe($db, 'seguimiento_obras')
-                || !tabla_existe($db, 'seguimiento_agentes')
                 || !columna_existe($db, 'seguimiento_obras', 'fecha_finalizacion')
             ) {
                 return seguimientoJornalesNoDisponible('migracion_pendiente');
             }
 
-            // Asignaciones vigentes (D8): una consulta para la obra (con su fecha de finalizacion) y otra para los agentes.
+            // La vinculacion de obra y sus fechas determinan el alcance del calculo automatico.
             $filaObra = seguimientoAgentesEjecutarFilas(
                 $db,
                 "
@@ -1021,27 +1016,6 @@ if (!function_exists('seguimientoJornalesCalcularEnConexion')) {
             $idObra = (int)$filaObra['id_obra'];
             $nombreObra = trim((string)($filaObra['obra_nombre'] ?? ''));
             $obra = ['id_obra' => $idObra, 'nombre' => $nombreObra !== '' ? $nombreObra : 'Obra #' . $idObra];
-
-            $filasAgentes = seguimientoAgentesEjecutarFilas(
-                $db,
-                "
-                SELECT sa.id_usuario, u.apellidos, u.nombres
-                FROM seguimiento_agentes sa
-                LEFT JOIN usuarios u ON u.id_usuario = sa.id_usuario
-                WHERE sa.id_previsita = ?
-                ORDER BY (u.apellidos IS NULL) ASC, u.apellidos ASC, u.nombres ASC, sa.id_usuario ASC
-                ",
-                'i',
-                [$idPrevisita]
-            );
-            if (!$filasAgentes) {
-                return seguimientoJornalesNoDisponible('sin_agentes', ['obra' => $obra]);
-            }
-            $agentes = [];
-            foreach ($filasAgentes as $fila) {
-                $idUsuario = (int)$fila['id_usuario'];
-                $agentes[] = ['id_usuario' => $idUsuario, 'nombre' => seguimientoAgentesNombre($fila, $idUsuario)];
-            }
 
             $fechaFinalizacion = $filaObra['fecha_finalizacion'] !== null ? (string)$filaObra['fecha_finalizacion'] : null;
             $periodo = seguimientoJornalesResolverPeriodo(
@@ -1065,7 +1039,7 @@ if (!function_exists('seguimientoJornalesCalcularEnConexion')) {
                 return seguimientoJornalesNoDisponible('obra_taller', $parcial);
             }
 
-            return seguimientoJornalesCalcularPeriodoEnConexion($db, $idPrevisita, $obra, $agentes, $periodo, (int)$taller['id'], $hoy);
+            return seguimientoJornalesCalcularPeriodoEnConexion($db, $idPrevisita, $obra, $periodo, (int)$taller['id'], $hoy);
         } catch (Throwable $e) {
             error_log('seguimientoJornalesCalcularEnConexion: ' . $e->getMessage());
 

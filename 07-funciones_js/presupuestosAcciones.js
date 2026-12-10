@@ -742,20 +742,18 @@ const DASHBOARD_JORNALES_AVISOS = {
     migracion_pendiente: 'Cálculo no disponible: falta ejecutar la migración de la fecha de finalización.',
     sin_presupuesto: 'Cálculo no disponible: el seguimiento no tiene presupuesto vigente.',
     sin_obra: 'Cálculo no disponible: el seguimiento no tiene una obra asignada.',
-    sin_agentes: 'Cálculo no disponible: el seguimiento no tiene agentes asignados.',
     sin_oc: 'Cálculo no disponible: el seguimiento no tiene una Orden de compra histórica que defina su inicio.',
     periodo_invalido: 'Cálculo no disponible: el período es inválido (la fecha de finalización es anterior al inicio).',
     obra_taller: 'Cálculo no disponible: la obra asignada es el taller, que no se computa como obra efectiva.',
     taller_no_configurado: 'Cálculo no disponible: no se pudo identificar la obra del taller en este entorno.',
-    sin_registros: 'No se encontraron novedades ni fichajes de los agentes asignados en el período. No implica que no se hayan realizado trabajos.',
+    sin_registros: 'No se encontraron fichajes en la obra durante el período. El consumo no se puede determinar con los registros disponibles.',
+    sin_jornales: 'Hay fichajes en la obra, pero no hay jornales imputables con las novedades del período.',
     error: 'No se pudieron calcular los jornales utilizados.'
 };
 
 const DASHBOARD_JORNALES_MOTIVOS = {
     conflicto_novedades: 'Novedades contradictorias el mismo día',
     multiplicador_inconsistente: 'Novedad sin multiplicador válido',
-    sin_aeo: 'Novedad de trabajo sin fichajes',
-    solo_taller: 'Fichajes solo en el taller (obra no identificada)',
     fichajes_incompletos: 'Fichajes incompletos',
     fichajes_invalidos: 'Fichajes inválidos',
     superposicion: 'Fichajes superpuestos entre obras',
@@ -959,8 +957,12 @@ function renderizarJornalesDashboardSeguimiento(jornales, moneda, analitica) {
 
     // Estado del calculo: lo no disponible se informa como atencion, nunca como consumo cero.
     const $aviso = $('#dashboardSeguimientoJornalesAviso');
-    if (!analitica.disponible) {
-        $aviso.text(DASHBOARD_JORNALES_AVISOS[analitica.estado] || DASHBOARD_JORNALES_AVISOS.error).removeClass('d-none');
+    const avisoInformativo = analitica.estado === 'sin_registros' || analitica.estado === 'sin_jornales';
+    if (!analitica.disponible || avisoInformativo) {
+        $aviso.toggleClass('alert-info', avisoInformativo)
+            .toggleClass('alert-warning', !avisoInformativo)
+            .text(DASHBOARD_JORNALES_AVISOS[analitica.estado] || DASHBOARD_JORNALES_AVISOS.error)
+            .removeClass('d-none');
     } else {
         $aviso.addClass('d-none').text('');
     }
@@ -971,7 +973,7 @@ function renderizarJornalesDashboardSeguimiento(jornales, moneda, analitica) {
 
     const $nota = $('#dashboardSeguimientoJornalesNota');
     if (analitica.disponible) {
-        $nota.text('El cálculo utiliza las asignaciones vigentes de agentes y obra.').removeClass('d-none');
+        $nota.text('Los agentes se identifican automáticamente mediante los fichajes y novedades correspondientes a la obra y al período de contabilización.').removeClass('d-none');
     } else {
         $nota.addClass('d-none').text('');
     }
@@ -1094,18 +1096,18 @@ function abrirModalDashboardSeguimientoDesdeListado(idPrevisita) {
     cargarDashboardSeguimiento(idPrevisita);
 }
 
-// === Iconos de asignacion del listado de Seguimiento (agentes / obra) ===
+// === Icono de asignacion de obra del listado de Seguimiento ===
 // Verde = hay asignacion persistida (segun la respuesta del servidor); amarillo = sin asignacion y se puede
 // dar de alta (OC cargada). Sin OC cargada y sin asignacion el icono se quita, igual que al renderizar.
 // Actualizacion incremental: mismo patron que actualizarEstadoPresupuestoListado (invalidate('dom') + draw(false)),
 // que conserva pagina, orden y busqueda. Al recargar por filtros el color vuelve a venir de la BD.
-function actualizarIndicadorListadoSeguimiento(idPrevisita, accion, hayAsignacion, ocCargada) {
+function actualizarIndicadorObraSeguimiento(idPrevisita, hayAsignacion, ocCargada) {
     const id = Number(idPrevisita);
-    if (!id || !accion) {
+    if (!id) {
         return;
     }
 
-    const selector = `i[data-accion="${accion}"][data-id="${id}"]`;
+    const selector = `i[data-accion="asignar_obra"][data-id="${id}"]`;
     const hayTabla = $.fn.dataTable && $.fn.dataTable.isDataTable('#current_table');
     const tabla = hayTabla ? $('#current_table').DataTable() : null;
 
@@ -1130,274 +1132,6 @@ function actualizarIndicadorListadoSeguimiento(idPrevisita, accion, hayAsignacio
         tabla.draw(false);
     }
 }
-
-// === Asignacion de agentes a un Seguimiento (persistencia inmediata, sin boton Guardar) ===
-var agentesSeguimientoXhr = null;
-var agentesSeguimientoSolicitud = 0;    // solo la ultima solicitud puede actualizar el modal
-var agentesSeguimientoOcupado = false;  // evita solicitudes duplicadas (doble clic, latencia)
-
-function agentesSeguimientoIdActual() {
-    return Number($('#modalAsignarAgentesSeguimiento').data('id')) || 0;
-}
-
-function establecerEstadoAgentesSeguimiento(mensaje, esError) {
-    const $estado = $('#agentesSeguimientoEstadoCarga');
-    $estado.removeClass('text-danger text-muted');
-    if (!mensaje) {
-        $estado.addClass('d-none').text('');
-        return;
-    }
-    $estado.removeClass('d-none').addClass(esError ? 'text-danger' : 'text-muted').text(mensaje);
-}
-
-function inicializarSelectAgentesSeguimiento() {
-    const $select = $('#agentesSeguimientoSelect');
-    if (!$select.length || $select.hasClass('select2-hidden-accessible')) {
-        return;
-    }
-
-    $select.select2({
-        theme: 'bootstrap4',
-        language: 'es',
-        width: '100%',
-        placeholder: 'Buscar por apellido y nombre...',
-        dropdownParent: $('#modalAsignarAgentesSeguimiento')
-    });
-
-    $select.on('select2:select', function (evento) {
-        asignarAgenteSeguimiento(Number(evento.params.data.id));
-    });
-}
-
-function resetearModalAgentesSeguimiento() {
-    if (agentesSeguimientoXhr) {
-        agentesSeguimientoXhr.abort();
-        agentesSeguimientoXhr = null;
-    }
-    agentesSeguimientoSolicitud++;
-    agentesSeguimientoOcupado = false;
-
-    const $modal = $('#modalAsignarAgentesSeguimiento');
-    $modal.removeData('id');
-    $modal.find('[data-agentes-field="id_previsita"]').text('-');
-    establecerEstadoAgentesSeguimiento('', false);
-
-    $('#agentesSeguimientoSelect').empty().append('<option></option>').val(null).trigger('change').prop('disabled', true);
-    $('#agentesSeguimientoBody').empty();
-    $('#agentesSeguimientoTablaWrap').addClass('d-none');
-    $('#agentesSeguimientoVacio').removeClass('d-none');
-}
-
-function renderizarAgentesSeguimiento(data) {
-    const asignados = Array.isArray(data.asignados) ? data.asignados : [];
-    const seleccionables = Array.isArray(data.seleccionables) ? data.seleccionables : [];
-    const editable = data.oc_cargada === true;
-
-    // El color del icono del listado refleja el estado real devuelto por el servidor.
-    actualizarIndicadorListadoSeguimiento(data.id_previsita, 'asignar_agentes', asignados.length > 0, data.oc_cargada);
-
-    // Selector: solo agentes aun no asignados; se limpia para poder elegir otro.
-    const $select = $('#agentesSeguimientoSelect');
-    $select.empty().append('<option></option>');
-    seleccionables.forEach(function (agente) {
-        $select.append(new Option(agente.nombre, agente.id_usuario, false, false));
-    });
-    $select.val(null).trigger('change').prop('disabled', !editable);
-
-    if (!editable) {
-        establecerEstadoAgentesSeguimiento('La Orden de compra no est\u00e1 en estado cargada: no se pueden incorporar agentes. S\u00ed se pueden desvincular los asignados.', false);
-    }
-
-    // Tabla de asignados (se oculta cuando no hay registros).
-    const $cuerpo = $('#agentesSeguimientoBody');
-    if (!asignados.length) {
-        $cuerpo.empty();
-        $('#agentesSeguimientoTablaWrap').addClass('d-none');
-        $('#agentesSeguimientoVacio').removeClass('d-none');
-        return;
-    }
-
-    $cuerpo.html(asignados.map(function (fila) {
-        const inactivo = fila.activo === false ? ' <small class="text-muted">(inactivo)</small>' : '';
-        // Desvincular se permite aun sin OC cargada (el servidor valida sesion, perfil y relacion).
-        const accion = `<i class="v-icon-accion text-danger p-1 fas fa-trash-alt"
-                  data-accion="quitar_agente_seguimiento"
-                  data-id-usuario="${escapeHtmlDocumentoEmitido(fila.id_usuario)}"
-                  data-nombre="${escapeHtmlDocumentoEmitido(fila.nombre)}"
-                  title="Quitar agente"></i>`;
-
-        return `<tr>
-            <td class="text-center">${escapeHtmlDocumentoEmitido(fila.id_usuario)}</td>
-            <td>${escapeHtmlDocumentoEmitido(fila.nombre)}${inactivo}</td>
-            <td class="text-center">${accion}</td>
-        </tr>`;
-    }).join(''));
-    $('#agentesSeguimientoVacio').addClass('d-none');
-    $('#agentesSeguimientoTablaWrap').removeClass('d-none');
-}
-
-// alQuedarObsoleta: para escrituras. No se abortan al cerrar el modal y su respuesta igual se entrega,
-// para que el icono del listado no quede desactualizado.
-function solicitarAgentesSeguimiento(funcion, idPrevisita, idUsuario, alFinalizar, alQuedarObsoleta) {
-    const token = ++agentesSeguimientoSolicitud;
-    const datos = { via: 'ajax', funcion: funcion, id_previsita: idPrevisita };
-    if (idUsuario) {
-        datos.id_usuario = idUsuario;
-    }
-
-    // Una respuesta de otra apertura/otro Seguimiento (token o id distintos) se descarta.
-    const esVigente = function () {
-        return token === agentesSeguimientoSolicitud && agentesSeguimientoIdActual() === Number(idPrevisita);
-    };
-
-    const entregar = function (resultado) {
-        if (esVigente()) {
-            alFinalizar(resultado);
-        } else if (alQuedarObsoleta) {
-            alQuedarObsoleta(resultado);
-        }
-    };
-
-    const xhr = $.ajax({
-        url: '../03-controller/presupuestos_guardar.php',
-        type: 'POST',
-        dataType: 'json',
-        data: datos,
-        success: function (response) {
-            if (response && response.ok === true && response.data) {
-                entregar({ ok: true, data: response.data });
-                return;
-            }
-            entregar({ ok: false, msg: (response && response.msg) || 'No se pudo completar la operacion.' });
-        },
-        error: function (respuesta, estado) {
-            if (estado === 'abort') {
-                return;
-            }
-            const msg = respuesta && respuesta.responseJSON && respuesta.responseJSON.msg
-                ? respuesta.responseJSON.msg
-                : 'Error de conexion. Intente nuevamente.';
-            entregar({ ok: false, msg: msg });
-        },
-        complete: function () {
-            if (token === agentesSeguimientoSolicitud) {
-                agentesSeguimientoXhr = null;
-            }
-        }
-    });
-    if (!alQuedarObsoleta) {
-        agentesSeguimientoXhr = xhr;
-    }
-}
-
-// Respuesta de un alta/baja de agente que llego con el modal ya cerrado o en otro Seguimiento.
-function resolverEscrituraObsoletaAgentesSeguimiento(idPrevisita) {
-    return function (resultado) {
-        if (resultado.ok) {
-            const asignados = Array.isArray(resultado.data.asignados) ? resultado.data.asignados : [];
-            actualizarIndicadorListadoSeguimiento(idPrevisita, 'asignar_agentes', asignados.length > 0, resultado.data.oc_cargada);
-        } else {
-            mostrarError(escapeHtmlDocumentoEmitido(resultado.msg));
-        }
-        if (agentesSeguimientoIdActual() === idPrevisita) {
-            consultarAgentesSeguimiento(idPrevisita);
-        }
-    };
-}
-
-function consultarAgentesSeguimiento(idPrevisita) {
-    establecerEstadoAgentesSeguimiento('Cargando agentes...', false);
-    $('#agentesSeguimientoSelect').prop('disabled', true);
-
-    solicitarAgentesSeguimiento('seguimientoAgentesObtener', idPrevisita, 0, function (resultado) {
-        if (!resultado.ok) {
-            establecerEstadoAgentesSeguimiento(resultado.msg, true);
-            return;
-        }
-        establecerEstadoAgentesSeguimiento('', false);
-        renderizarAgentesSeguimiento(resultado.data);
-    });
-}
-
-function asignarAgenteSeguimiento(idUsuario) {
-    const idPrevisita = agentesSeguimientoIdActual();
-    if (!idPrevisita || !idUsuario || agentesSeguimientoOcupado) {
-        return;
-    }
-
-    agentesSeguimientoOcupado = true;
-    $('#agentesSeguimientoSelect').prop('disabled', true);
-
-    solicitarAgentesSeguimiento('seguimientoAgentesAsignar', idPrevisita, idUsuario, function (resultado) {
-        agentesSeguimientoOcupado = false;
-        if (resultado.ok) {
-            establecerEstadoAgentesSeguimiento('', false);
-            renderizarAgentesSeguimiento(resultado.data);
-            return;
-        }
-        mostrarError(escapeHtmlDocumentoEmitido(resultado.msg));
-        consultarAgentesSeguimiento(idPrevisita);
-    }, resolverEscrituraObsoletaAgentesSeguimiento(idPrevisita));
-}
-
-function quitarAgenteSeguimiento(idUsuario, nombre) {
-    const idPrevisita = agentesSeguimientoIdActual();
-    if (!idPrevisita || !idUsuario || agentesSeguimientoOcupado) {
-        return;
-    }
-
-    mostrarConfirmacion(
-        `¿Quitar a <strong>${escapeHtmlDocumentoEmitido(nombre || ('#' + idUsuario))}</strong> de este seguimiento?`,
-        function () {
-            // El modal pudo cerrarse o cambiar de Seguimiento mientras estaba la confirmacion.
-            if (agentesSeguimientoIdActual() !== idPrevisita || agentesSeguimientoOcupado) {
-                return;
-            }
-
-            agentesSeguimientoOcupado = true;
-            $('#agentesSeguimientoSelect').prop('disabled', true);
-
-            solicitarAgentesSeguimiento('seguimientoAgentesQuitar', idPrevisita, idUsuario, function (resultado) {
-                agentesSeguimientoOcupado = false;
-                if (resultado.ok) {
-                    establecerEstadoAgentesSeguimiento('', false);
-                    renderizarAgentesSeguimiento(resultado.data);
-                    return;
-                }
-                mostrarError(escapeHtmlDocumentoEmitido(resultado.msg));
-                consultarAgentesSeguimiento(idPrevisita);
-            }, resolverEscrituraObsoletaAgentesSeguimiento(idPrevisita));
-        },
-        function () {},
-        'AD',
-        'Quitar',
-        'Cancelar'
-    );
-}
-
-function abrirModalAsignarAgentesSeguimientoDesdeListado(idPrevisita) {
-    const $modal = $('#modalAsignarAgentesSeguimiento');
-    if (!$modal.length) {
-        return;
-    }
-
-    inicializarSelectAgentesSeguimiento();
-    resetearModalAgentesSeguimiento();
-
-    $modal.data('id', idPrevisita);
-    $modal.find('[data-agentes-field="id_previsita"]').text(idPrevisita || '-');
-    $modal.modal('show');
-
-    if (!idPrevisita || idPrevisita <= 0) {
-        establecerEstadoAgentesSeguimiento('No se pudieron cargar los agentes.', true);
-        return;
-    }
-
-    consultarAgentesSeguimiento(idPrevisita);
-}
-
-// Cerrar el modal descarta solicitudes en vuelo y limpia el estado (otro Seguimiento no hereda datos).
-$(document).on('hidden.bs.modal', '#modalAsignarAgentesSeguimiento', resetearModalAgentesSeguimiento);
 
 // === Asignacion de UNA obra a un Seguimiento (persistencia inmediata, sin boton Guardar) ===
 var obraSeguimientoXhr = null;
@@ -1525,7 +1259,7 @@ function renderizarObraSeguimiento(data) {
     const editable = data.oc_cargada === true;
 
     // El color del icono del listado refleja el estado real devuelto por el servidor.
-    actualizarIndicadorListadoSeguimiento(data.id_previsita, 'asignar_obra', obra !== null, data.oc_cargada);
+    actualizarIndicadorObraSeguimiento(data.id_previsita, obra !== null, data.oc_cargada);
     renderizarFechaFinalizacionObraSeguimiento(data);
 
     // Selector: solo habilitado sin obra asignada (una unica obra por Seguimiento).
@@ -1737,7 +1471,7 @@ $(document).on('hide.bs.modal', '#modalAsignarObraSeguimiento', function () {
 function resolverEscrituraObsoletaObraSeguimiento(idPrevisita) {
     return function (resultado) {
         if (resultado.ok) {
-            actualizarIndicadorListadoSeguimiento(idPrevisita, 'asignar_obra', !!resultado.data.obra, resultado.data.oc_cargada);
+            actualizarIndicadorObraSeguimiento(idPrevisita, !!resultado.data.obra, resultado.data.oc_cargada);
         } else {
             mostrarError(escapeHtmlDocumentoEmitido(resultado.msg));
         }
@@ -3064,15 +2798,6 @@ function presupuestoAcciones(elemento){
             case 'dashboard_seguimiento':
                 var idPrevisitaDashboard = Number($(elemento).data('id') || $(elemento).closest('tr').data('id') || 0);
                 abrirModalDashboardSeguimientoDesdeListado(idPrevisitaDashboard);
-            break;
-
-            case 'asignar_agentes':
-                var idPrevisitaAgentes = Number($(elemento).data('id') || $(elemento).closest('tr').data('id') || 0);
-                abrirModalAsignarAgentesSeguimientoDesdeListado(idPrevisitaAgentes);
-            break;
-
-            case 'quitar_agente_seguimiento':
-                quitarAgenteSeguimiento(Number($(elemento).data('idUsuario')) || 0, String($(elemento).data('nombre') || ''));
             break;
 
             case 'asignar_obra':

@@ -388,10 +388,8 @@ function poblarDatableAll($tds, $via, $filtro, $perfil, $deleteIcon, $rangoTiemp
 
    $origenFechaRango = $esBandejaOrdenCompraAdministrativa ? 'previsita_oc' : 'previsita';
    $all_registros = modGetAllRegistros($filtro, $rangoTiempo, $busqueda, $origenFechaRango);
-   // Color de los iconos de asignacion (agentes / obra): una consulta agrupada por render, no por fila.
-   $indicadoresAsignacion = perfilPuedeAdministrarAgentesSeguimiento($perfil)
-      ? seguimientoAsignacionesIndicadores()
-      : ['agentes' => [], 'obras' => []];
+   // Indicador de obra: una lectura agrupada para el listado.
+   $indicadoresObra = perfilPuedeAdministrarAgentesSeguimiento($perfil) ? seguimientoObraIndicadores() : [];
 
    // Filtro "Aut. pend.": seguimientos con autorizacion de Pedido de materiales pendiente.
    // Solo lo aplican los perfiles que ven la alerta en el panel (consulta; no otorga permiso de autorizar).
@@ -796,21 +794,10 @@ function poblarDatableAll($tds, $via, $filtro, $perfil, $deleteIcon, $rangoTiemp
 							title="Dashboard de seguimiento"></i>';
 			}
 
-			// Asignaciones (agentes / obra), solo perfil autorizado. Con OC "cargada" (resolver canonico) se muestran
-			// ambos iconos; sin ella, solo el de una asignacion existente, para consultarla y cerrarla (no para dar altas).
+			// Con OC cargada se puede asignar. Sin ella, solo se muestra la vinculacion existente.
 			if (perfilPuedeAdministrarAgentesSeguimiento($perfil)) {
 				$ocCargadaFila = ($estadoOrdenCompraCalculado['estado'] ?? '') === 'cargada';
-				$tieneAgentes = isset($indicadoresAsignacion['agentes'][(int)$value_all_registros['id_previsita']]);
-				$tieneObra = isset($indicadoresAsignacion['obras'][(int)$value_all_registros['id_previsita']]);
-
-				// Verde = hay asignacion persistida; amarillo = sin asignacion. Indicadores independientes.
-				if ($ocCargadaFila || $tieneAgentes) {
-					$filas .= '<i class="v-icon-accion '.($tieneAgentes ? 'text-success' : 'text-warning').' p-1 fa-solid fa-people-roof"
-								data-accion="asignar_agentes"
-								data-id="'.$value_all_registros['id_previsita'].'"
-								data-toggle="tooltip"
-								title="Asignar agentes"></i>';
-				}
+				$tieneObra = isset($indicadoresObra[(int)$value_all_registros['id_previsita']]);
 
 				if ($ocCargadaFila || $tieneObra) {
 					$filas .= '<i class="v-icon-accion '.($tieneObra ? 'text-success' : 'text-warning').' p-1 fa-solid fa-location-dot"
