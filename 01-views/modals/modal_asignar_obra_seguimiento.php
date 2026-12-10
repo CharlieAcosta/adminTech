@@ -48,6 +48,16 @@
             <tbody id="obraSeguimientoBody"></tbody>
           </table>
         </div>
+
+        <!-- Fecha de finalizacion (opcional): solo con obra asignada; se guarda al cambiarla -->
+        <div id="obraSeguimientoFechaWrap" class="form-group mt-3 mb-0 d-none">
+          <label for="obraSeguimientoFechaFin" class="font-weight-bold mb-1">Fecha de finalizaci&oacute;n (opcional)</label>
+          <input type="date" id="obraSeguimientoFechaFin" class="form-control" style="max-width: 220px;" disabled>
+          <small class="form-text text-muted">Si no se especifica una fecha de finalizaci&oacute;n, los jornales se contabilizar&aacute;n hasta la fecha actual.</small>
+          <small class="form-text text-muted">Se guarda al elegirla en el calendario, al presionar Enter o al salir del campo.</small>
+          <!-- Alto reservado: si el mensaje apareciera al salir del campo, desplazaria el boton Cerrar bajo el cursor -->
+          <div id="obraSeguimientoFechaEstado" class="small mt-1" style="min-height: 1.5em;"></div>
+        </div>
       </div>
 
       <div class="modal-footer">

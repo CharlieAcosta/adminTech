@@ -6,8 +6,12 @@
 // la validez de los identificadores se controla aqui (previsitas es MyISAM: sin FK).
 // La tabla seguimiento_obras la crea la migracion 2026-12-09-B; este modelo nunca la crea.
 // Reutiliza los helpers de la Etapa 1 (conexion, filas, resultado y estado de OC del Seguimiento).
+// ETAPA 3: tambien administra la fecha de finalizacion opcional de la vinculacion (columna fecha_finalizacion,
+// migracion 2026-12-09-C). Es el ultimo dia efectivo de ejecucion del Seguimiento y acota el calculo de jornales.
+// Se elimina junto con la vinculacion: una nueva asignacion de obra comienza sin fecha.
 
 require_once __DIR__ . '/seguimientoAgentesModel.php';
+require_once __DIR__ . '/seguimientoJornalesModel.php';
 
 if (!function_exists('seguimientoObraNombre')) {
     function seguimientoObraNombre(array $fila, int $idObra): string
@@ -37,10 +41,14 @@ if (!function_exists('seguimientoObraListarEnConexion')) {
      */
     function seguimientoObraListarEnConexion(mysqli $db, int $idPrevisita, bool $incluirSeleccionables): array
     {
+        // Antes de la migracion 2026-12-09-C la columna no existe: se lee solo si esta.
+        $columnaFecha = columna_existe($db, 'seguimiento_obras', 'fecha_finalizacion');
+        $selectFecha = $columnaFecha ? 'so.fecha_finalizacion' : 'NULL AS fecha_finalizacion';
+
         $fila = seguimientoAgentesEjecutarFilas(
             $db,
             "
-            SELECT so.id_obra, o.obra_nombre, o.obra_estado, o.obra_log_accion
+            SELECT so.id_obra, {$selectFecha}, o.obra_nombre, o.obra_estado, o.obra_log_accion
             FROM seguimiento_obras so
             LEFT JOIN obras o ON o.obra_id = so.id_obra
             WHERE so.id_previsita = ?
@@ -59,6 +67,7 @@ if (!function_exists('seguimientoObraListarEnConexion')) {
                 'estado' => (string)($fila['obra_estado'] ?? ''),
                 'eliminada' => (string)($fila['obra_log_accion'] ?? '') === 'delete',
                 'disponible' => $fila['obra_estado'] !== null && seguimientoObraDisponible($fila),
+                'fecha_finalizacion' => $fila['fecha_finalizacion'] !== null ? (string)$fila['fecha_finalizacion'] : null,
             ];
         }
 
@@ -91,7 +100,7 @@ if (!function_exists('seguimientoObraListarEnConexion')) {
             }
         }
 
-        return ['obra' => $obra, 'seleccionables' => $seleccionables];
+        return ['obra' => $obra, 'seleccionables' => $seleccionables, 'columna_fecha' => $columnaFecha];
     }
 }
 
@@ -105,13 +114,18 @@ if (!function_exists('seguimientoObraConstruirDatosEnConexion')) {
             'oc_cargada' => $ocCargada,
             'obra' => $datos['obra'],
             'seleccionables' => $datos['seleccionables'],
+            // Fecha de finalizacion: limites validos para el selector (inicio = primera OC historica; maximo = hoy).
+            // Sin la columna (migracion pendiente) la fecha no se puede informar: no es lo mismo que NULL persistido.
+            'fecha_finalizacion_disponible' => $datos['columna_fecha'],
+            'fecha_inicio' => seguimientoJornalesFechaInicioEnConexion($db, $idPrevisita),
+            'fecha_hoy' => date('Y-m-d'),
         ];
     }
 }
 
 if (!function_exists('seguimientoObraAuditar')) {
     // Auditoria con el mecanismo vigente (clase Auditoria). Best-effort: no revierte la asignacion.
-    function seguimientoObraAuditar(mysqli $db, string $tipo, array $actor, string $descripcion): void
+    function seguimientoObraAuditar(mysqli $db, string $tipo, array $actor, string $descripcion, string $datosPrevios = ''): void
     {
         try {
             $auditoria = new Auditoria($db);
@@ -122,6 +136,8 @@ if (!function_exists('seguimientoObraAuditar')) {
 
             if ($tipo === 'alta') {
                 $auditoria->registrarAlta($idUsuario, $email, $perfil, 'SEGUIMIENTO - OBRA', $url, $descripcion);
+            } elseif ($tipo === 'modificacion') {
+                $auditoria->registrarModificacion($idUsuario, $email, $perfil, 'SEGUIMIENTO - OBRA', $url, $descripcion, $datosPrevios);
             } else {
                 $auditoria->registrarBorrado($idUsuario, $email, $perfil, 'SEGUIMIENTO - OBRA', $url, $descripcion);
             }
@@ -253,7 +269,10 @@ if (!function_exists('seguimientoObraAsignar')) {
 }
 
 if (!function_exists('seguimientoObraQuitar')) {
-    /** Baja de la vinculacion (id_previsita + id_obra). No toca el registro de la obra. */
+    /**
+     * Baja de la vinculacion (id_previsita + id_obra). No toca el registro de la obra.
+     * No exige OC cargada (cierre de una vinculacion existente); asignar una obra si la exige.
+     */
     function seguimientoObraQuitar(int $idPrevisita, int $idObra, array $actor): array
     {
         $db = seguimientoAgentesAbrirConexion();
@@ -266,9 +285,6 @@ if (!function_exists('seguimientoObraQuitar')) {
             $seguimiento = seguimientoAgentesEstadoSeguimientoEnConexion($db, $idPrevisita);
             if ($seguimiento === null) {
                 return seguimientoAgentesResultado(false, 404, 'No se encontro el seguimiento solicitado.');
-            }
-            if (!$seguimiento['oc_cargada']) {
-                return seguimientoAgentesResultado(false, 409, 'La Orden de compra del seguimiento no esta en estado cargada.');
             }
 
             $asignacion = seguimientoAgentesEjecutarFilas(
@@ -315,7 +331,104 @@ if (!function_exists('seguimientoObraQuitar')) {
                 true,
                 200,
                 'Asignacion eliminada.',
-                seguimientoObraConstruirDatosEnConexion($db, $idPrevisita, true)
+                seguimientoObraConstruirDatosEnConexion($db, $idPrevisita, $seguimiento['oc_cargada'])
+            );
+        } finally {
+            mysqli_close($db);
+        }
+    }
+}
+
+if (!function_exists('seguimientoObraActualizarFechaFinalizacion')) {
+    /**
+     * Informa, modifica o borra (fecha vacia) la fecha de finalizacion de la obra vinculada (persistencia inmediata).
+     * Revalida en el servidor: tabla y columna, Seguimiento existente, obra efectivamente vinculada y fecha valida
+     * (no anterior al inicio D1 ni posterior a hoy). Audita valor anterior y posterior.
+     * No exige OC cargada: informar la finalizacion es parte del cierre de una vinculacion existente.
+     */
+    function seguimientoObraActualizarFechaFinalizacion(int $idPrevisita, $fecha, array $actor): array
+    {
+        $db = seguimientoAgentesAbrirConexion();
+
+        try {
+            if (!tabla_existe($db, 'seguimiento_obras') || !columna_existe($db, 'seguimiento_obras', 'fecha_finalizacion')) {
+                return seguimientoAgentesResultado(false, 503, 'La fecha de finalizacion aun no esta disponible: falta ejecutar la migracion.');
+            }
+
+            $seguimiento = seguimientoAgentesEstadoSeguimientoEnConexion($db, $idPrevisita);
+            if ($seguimiento === null) {
+                return seguimientoAgentesResultado(false, 404, 'No se encontro el seguimiento solicitado.');
+            }
+
+            $asignacion = seguimientoAgentesEjecutarFilas(
+                $db,
+                "
+                SELECT so.id_obra, so.fecha_finalizacion, o.obra_nombre
+                FROM seguimiento_obras so
+                LEFT JOIN obras o ON o.obra_id = so.id_obra
+                WHERE so.id_previsita = ?
+                LIMIT 1
+                ",
+                'i',
+                [$idPrevisita]
+            )[0] ?? null;
+            if (!$asignacion) {
+                return seguimientoAgentesResultado(false, 409, 'El seguimiento no tiene una obra asignada.');
+            }
+
+            $validacion = seguimientoJornalesValidarFechaFinalizacion(
+                $fecha,
+                seguimientoJornalesFechaInicioEnConexion($db, $idPrevisita),
+                date('Y-m-d')
+            );
+            if (!$validacion['ok']) {
+                return seguimientoAgentesResultado(false, (int)$validacion['status'], (string)$validacion['msg']);
+            }
+
+            $idObra = (int)$asignacion['id_obra'];
+            $anterior = $asignacion['fecha_finalizacion'] !== null ? (string)$asignacion['fecha_finalizacion'] : null;
+            $nueva = $validacion['fecha'];
+
+            if ($anterior === $nueva) {
+                return seguimientoAgentesResultado(
+                    true,
+                    200,
+                    'Sin cambios.',
+                    seguimientoObraConstruirDatosEnConexion($db, $idPrevisita, $seguimiento['oc_cargada'])
+                );
+            }
+
+            $stmt = mysqli_prepare(
+                $db,
+                'UPDATE seguimiento_obras SET fecha_finalizacion = ? WHERE id_previsita = ? AND id_obra = ? LIMIT 1'
+            );
+            if (!$stmt) {
+                throw new RuntimeException('No se pudo preparar la actualizacion: ' . mysqli_error($db));
+            }
+            mysqli_stmt_bind_param($stmt, 'sii', $nueva, $idPrevisita, $idObra);
+            $actualizado = mysqli_stmt_execute($stmt);
+            $errorUpdate = mysqli_stmt_error($stmt);
+            mysqli_stmt_close($stmt);
+
+            if (!$actualizado) {
+                throw new RuntimeException('No se pudo actualizar la fecha de finalizacion: ' . $errorUpdate);
+            }
+
+            seguimientoObraAuditar(
+                $db,
+                'modificacion',
+                $actor,
+                'Modifico la fecha de finalizacion del seguimiento ' . $idPrevisita
+                    . ' (obra ' . $idObra . ' - ' . seguimientoObraNombre($asignacion, $idObra) . '): '
+                    . ($anterior ?? 'sin fecha') . ' -> ' . ($nueva ?? 'sin fecha'),
+                'Fecha de finalizacion anterior: ' . ($anterior ?? 'sin fecha')
+            );
+
+            return seguimientoAgentesResultado(
+                true,
+                200,
+                $nueva === null ? 'Fecha de finalizacion eliminada.' : 'Fecha de finalizacion guardada.',
+                seguimientoObraConstruirDatosEnConexion($db, $idPrevisita, $seguimiento['oc_cargada'])
             );
         } finally {
             mysqli_close($db);

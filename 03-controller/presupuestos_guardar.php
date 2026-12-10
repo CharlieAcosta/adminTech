@@ -901,16 +901,23 @@ try {
             case 'seguimientoObraObtener':
             case 'seguimientoObraAsignar':
             case 'seguimientoObraQuitar':
+            case 'seguimientoObraActualizarFecha':
                 // Asignacion de UNA obra a un Seguimiento (persistencia inmediata). Misma validacion de
                 // sesion/perfil/id que la asignacion de agentes; OC, obra y cardinalidad se revalidan en el modelo.
+                // seguimientoObraActualizarFecha: fecha de finalizacion opcional de la obra vinculada (vacia = borrar).
                 [$idPrevisitaObra, $actorObra] = validarSolicitudAgentesSeguimiento();
 
                 $idObraSolicitud = null;
-                if ($funcion !== 'seguimientoObraObtener') {
+                if ($funcion !== 'seguimientoObraObtener' && $funcion !== 'seguimientoObraActualizarFecha') {
                     $idObraSolicitud = leerEnteroPositivoSolicitudPresupuesto('id_obra');
                     if ($idObraSolicitud === null) {
                         responderJsonPresupuesto(['ok' => false, 'msg' => 'Obra invalida.'], 422);
                     }
+                }
+
+                // El borrado de la fecha es explicito (parametro presente y vacio). Sin el parametro no se hace nada.
+                if ($funcion === 'seguimientoObraActualizarFecha' && !array_key_exists('fecha_finalizacion', $_POST)) {
+                    responderJsonPresupuesto(['ok' => false, 'msg' => 'Falta el parametro fecha_finalizacion.'], 422);
                 }
 
                 try {
@@ -918,6 +925,13 @@ try {
                         $resultadoObra = seguimientoObraAsignar($idPrevisitaObra, $idObraSolicitud, $actorObra);
                     } elseif ($funcion === 'seguimientoObraQuitar') {
                         $resultadoObra = seguimientoObraQuitar($idPrevisitaObra, $idObraSolicitud, $actorObra);
+                    } elseif ($funcion === 'seguimientoObraActualizarFecha') {
+                        // Cadena vacia = borrar la fecha; cualquier otro valor debe ser una fecha valida (lo valida el modelo).
+                        $resultadoObra = seguimientoObraActualizarFechaFinalizacion(
+                            $idPrevisitaObra,
+                            $_POST['fecha_finalizacion'],
+                            $actorObra
+                        );
                     } else {
                         $resultadoObra = seguimientoObraObtener($idPrevisitaObra);
                     }

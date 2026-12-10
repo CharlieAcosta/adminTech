@@ -25,6 +25,36 @@ if (!function_exists('perfilPuedeAdministrarAgentesSeguimiento')) {
     }
 }
 
+if (!function_exists('seguimientoAgentesPerfilesNoAsignables')) {
+    /**
+     * Perfiles (usuarios.perfil) que no se pueden incorporar como agentes de un Seguimiento. Comparacion
+     * exacta del nombre: "Tecnico Administrativo" NO esta excluido. No afecta quien puede administrar.
+     */
+    function seguimientoAgentesPerfilesNoAsignables(): array
+    {
+        return ['Super Administrador', 'Administrador', 'Administrativo'];
+    }
+}
+
+if (!function_exists('seguimientoAgentesMotivoNoAsignable')) {
+    /**
+     * UNICO criterio de elegibilidad para NUEVAS asignaciones (selector y alta). Devuelve null si el usuario
+     * es asignable, 'inactivo' si no esta Activo o fue eliminado, o 'perfil' si su perfil esta excluido.
+     * Un usuario sin perfil es asignable. No se aplica a las asignaciones que ya existen.
+     *
+     * @param array $usuario fila de usuarios con estado, log_accion y perfil
+     */
+    function seguimientoAgentesMotivoNoAsignable(array $usuario): ?string
+    {
+        if ((string)($usuario['estado'] ?? '') !== 'Activo' || (string)($usuario['log_accion'] ?? '') === 'eliminar') {
+            return 'inactivo';
+        }
+        $perfil = normalizarPerfilOrdenCompraSeguimiento($usuario['perfil'] ?? null);
+
+        return in_array($perfil, seguimientoAgentesPerfilesNoAsignables(), true) ? 'perfil' : null;
+    }
+}
+
 if (!function_exists('seguimientoAgentesEjecutarFilas')) {
     // Ejecuta una consulta preparada y devuelve todas las filas asociativas.
     function seguimientoAgentesEjecutarFilas(mysqli $db, string $sql, string $tipos = '', array $params = []): array
@@ -118,7 +148,7 @@ if (!function_exists('seguimientoAgentesEstadoSeguimientoEnConexion')) {
 if (!function_exists('seguimientoAgentesListarEnConexion')) {
     /**
      * Asignados (siempre, aunque el agente se haya desactivado o cambiado de perfil despues) y
-     * agentes seleccionables (todo agente Activo, sin restriccion por perfil, sin los ya asignados).
+     * agentes seleccionables (elegibles segun seguimientoAgentesMotivoNoAsignable, sin los ya asignados).
      * Sin N+1: dos consultas fijas.
      */
     function seguimientoAgentesListarEnConexion(mysqli $db, int $idPrevisita, bool $incluirSeleccionables): array
@@ -151,7 +181,7 @@ if (!function_exists('seguimientoAgentesListarEnConexion')) {
             $filasSeleccionables = seguimientoAgentesEjecutarFilas(
                 $db,
                 "
-                SELECT u.id_usuario, u.apellidos, u.nombres
+                SELECT u.id_usuario, u.apellidos, u.nombres, u.estado, u.log_accion, u.perfil
                 FROM usuarios u
                 WHERE u.estado = 'Activo'
                   AND (u.log_accion IS NULL OR u.log_accion <> 'eliminar')
@@ -168,6 +198,9 @@ if (!function_exists('seguimientoAgentesListarEnConexion')) {
             );
 
             foreach ($filasSeleccionables as $fila) {
+                if (seguimientoAgentesMotivoNoAsignable($fila) !== null) {
+                    continue;
+                }
                 $idUsuario = (int)$fila['id_usuario'];
                 $seleccionables[] = [
                     'id_usuario' => $idUsuario,
@@ -278,20 +311,21 @@ if (!function_exists('seguimientoAgentesAsignar')) {
 
             $agente = seguimientoAgentesEjecutarFilas(
                 $db,
-                'SELECT id_usuario, apellidos, nombres, estado, log_accion FROM usuarios WHERE id_usuario = ? LIMIT 1',
+                'SELECT id_usuario, apellidos, nombres, estado, log_accion, perfil FROM usuarios WHERE id_usuario = ? LIMIT 1',
                 'i',
                 [$idAgente]
             )[0] ?? null;
             if (!$agente) {
                 return seguimientoAgentesResultado(false, 404, 'No se encontro el agente seleccionado.');
             }
-            // Cualquier agente Activo es asignable, sin importar su perfil. El perfil que cuenta para
-            // administrar es el del usuario de la sesion (ya validado en el controlador), no el del agente.
-            if (
-                (string)$agente['estado'] !== 'Activo'
-                || (string)($agente['log_accion'] ?? '') === 'eliminar'
-            ) {
+            // Elegibilidad del CANDIDATO (mismo criterio que el selector). El perfil de quien administra es
+            // el de la sesion, ya validado en el controlador.
+            $motivo = seguimientoAgentesMotivoNoAsignable($agente);
+            if ($motivo === 'inactivo') {
                 return seguimientoAgentesResultado(false, 409, 'El agente seleccionado no esta activo.');
+            }
+            if ($motivo === 'perfil') {
+                return seguimientoAgentesResultado(false, 409, 'El perfil del usuario seleccionado no puede asignarse como agente.');
             }
 
             $idUsuarioAlta = (int)($actor['id_usuario'] ?? 0);
@@ -346,7 +380,11 @@ if (!function_exists('seguimientoAgentesAsignar')) {
 }
 
 if (!function_exists('seguimientoAgentesQuitar')) {
-    /** Baja de UNA asignacion (id_previsita + id_usuario). No toca usuarios ni otras asignaciones. */
+    /**
+     * Baja de UNA asignacion (id_previsita + id_usuario). No toca usuarios ni otras asignaciones.
+     * No exige OC cargada: cerrar vinculaciones existentes se permite aunque el Seguimiento la haya perdido
+     * (incorporar agentes si la exige, ver seguimientoAgentesAsignar).
+     */
     function seguimientoAgentesQuitar(int $idPrevisita, int $idAgente, array $actor): array
     {
         $db = seguimientoAgentesAbrirConexion();
@@ -359,9 +397,6 @@ if (!function_exists('seguimientoAgentesQuitar')) {
             $seguimiento = seguimientoAgentesEstadoSeguimientoEnConexion($db, $idPrevisita);
             if ($seguimiento === null) {
                 return seguimientoAgentesResultado(false, 404, 'No se encontro el seguimiento solicitado.');
-            }
-            if (!$seguimiento['oc_cargada']) {
-                return seguimientoAgentesResultado(false, 409, 'La Orden de compra del seguimiento no esta en estado cargada.');
             }
 
             $asignacion = seguimientoAgentesEjecutarFilas(
@@ -408,7 +443,8 @@ if (!function_exists('seguimientoAgentesQuitar')) {
                 true,
                 200,
                 'Asignacion eliminada.',
-                seguimientoAgentesConstruirDatosEnConexion($db, $idPrevisita, true)
+                // Sin OC cargada no se devuelven agentes seleccionables: no se puede incorporar.
+                seguimientoAgentesConstruirDatosEnConexion($db, $idPrevisita, $seguimiento['oc_cargada'])
             );
         } finally {
             mysqli_close($db);

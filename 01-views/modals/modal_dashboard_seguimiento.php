@@ -226,6 +226,50 @@
             </div>
           </div>
           <div class="card-body p-2">
+            <div id="dashboardSeguimientoJornalesPeriodo" class="small text-muted mb-2 d-none"></div>
+            <div id="dashboardSeguimientoJornalesAviso" class="alert alert-warning py-2 px-3 small mb-2 d-none" role="alert"></div>
+
+            <div class="table-responsive mb-2">
+              <table class="table table-bordered table-sm table-hover mb-0">
+                <thead class="thead-light">
+                  <tr>
+                    <th>Concepto</th>
+                    <th class="text-center">Presupuestado</th>
+                    <th class="text-center">Utilizado</th>
+                    <th class="text-center">Saldo</th>
+                    <th class="text-center">Excedido</th>
+                    <th class="text-center">%</th>
+                    <th class="text-center">Importe presupuestado</th>
+                    <th class="text-center">Saldo importe</th>
+                    <th class="text-center">Excedido importe</th>
+                    <th class="text-center">Estado</th>
+                  </tr>
+                </thead>
+                <tbody id="dashboardSeguimientoJornalesResumenBody">
+                  <tr><td colspan="10" class="text-center text-muted">Cargando datos...</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div id="dashboardSeguimientoJornalesValorNota" class="small text-muted mb-2 d-none"></div>
+
+            <div id="dashboardSeguimientoJornalesPendientes" class="alert alert-warning py-2 px-3 small mb-2 d-none" role="alert"></div>
+
+            <div id="dashboardSeguimientoJornalesAgentesWrap" class="mb-2 d-none">
+              <div class="small font-weight-bold text-muted mb-1">Jornales utilizados por agente</div>
+              <div class="table-responsive">
+                <table class="table table-bordered table-sm table-hover mb-0">
+                  <thead class="thead-light">
+                    <tr>
+                      <th>Agente</th>
+                      <th class="text-center">Jornales utilizados</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dashboardSeguimientoJornalesAgentesBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="small font-weight-bold text-muted mb-1">Detalle presupuestado</div>
             <div class="table-responsive">
               <table class="table table-bordered table-sm table-hover mb-0">
                 <thead class="thead-light">
@@ -242,6 +286,8 @@
                 </tbody>
               </table>
             </div>
+
+            <div id="dashboardSeguimientoJornalesNota" class="small text-muted mt-2 d-none"></div>
           </div>
         </div>
 

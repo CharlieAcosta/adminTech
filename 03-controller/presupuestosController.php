@@ -796,26 +796,29 @@ function poblarDatableAll($tds, $via, $filtro, $perfil, $deleteIcon, $rangoTiemp
 							title="Dashboard de seguimiento"></i>';
 			}
 
-			// Asignacion de agentes: solo con OC en estado "cargada" (resolver canonico) y perfil autorizado.
-			if (
-				perfilPuedeAdministrarAgentesSeguimiento($perfil)
-				&& ($estadoOrdenCompraCalculado['estado'] ?? '') === 'cargada'
-			) {
+			// Asignaciones (agentes / obra), solo perfil autorizado. Con OC "cargada" (resolver canonico) se muestran
+			// ambos iconos; sin ella, solo el de una asignacion existente, para consultarla y cerrarla (no para dar altas).
+			if (perfilPuedeAdministrarAgentesSeguimiento($perfil)) {
+				$ocCargadaFila = ($estadoOrdenCompraCalculado['estado'] ?? '') === 'cargada';
+				$tieneAgentes = isset($indicadoresAsignacion['agentes'][(int)$value_all_registros['id_previsita']]);
+				$tieneObra = isset($indicadoresAsignacion['obras'][(int)$value_all_registros['id_previsita']]);
+
 				// Verde = hay asignacion persistida; amarillo = sin asignacion. Indicadores independientes.
-				$claseAgentes = isset($indicadoresAsignacion['agentes'][(int)$value_all_registros['id_previsita']]) ? 'text-success' : 'text-warning';
-				$claseObra = isset($indicadoresAsignacion['obras'][(int)$value_all_registros['id_previsita']]) ? 'text-success' : 'text-warning';
+				if ($ocCargadaFila || $tieneAgentes) {
+					$filas .= '<i class="v-icon-accion '.($tieneAgentes ? 'text-success' : 'text-warning').' p-1 fa-solid fa-people-roof"
+								data-accion="asignar_agentes"
+								data-id="'.$value_all_registros['id_previsita'].'"
+								data-toggle="tooltip"
+								title="Asignar agentes"></i>';
+				}
 
-				$filas .= '<i class="v-icon-accion '.$claseAgentes.' p-1 fa-solid fa-people-roof"
-							data-accion="asignar_agentes"
-							data-id="'.$value_all_registros['id_previsita'].'"
-							data-toggle="tooltip"
-							title="Asignar agentes"></i>';
-
-				$filas .= '<i class="v-icon-accion '.$claseObra.' p-1 fa-solid fa-location-dot"
-							data-accion="asignar_obra"
-							data-id="'.$value_all_registros['id_previsita'].'"
-							data-toggle="tooltip"
-							title="Asignaci&oacute;n de obra"></i>';
+				if ($ocCargadaFila || $tieneObra) {
+					$filas .= '<i class="v-icon-accion '.($tieneObra ? 'text-success' : 'text-warning').' p-1 fa-solid fa-location-dot"
+								data-accion="asignar_obra"
+								data-id="'.$value_all_registros['id_previsita'].'"
+								data-toggle="tooltip"
+								title="Asignaci&oacute;n de obra"></i>';
+				}
 			}
 
 			if (in_array($perfil, $deleteIcon)){ 				
