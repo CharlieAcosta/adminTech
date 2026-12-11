@@ -570,6 +570,7 @@ function resetearModalEnviarDocumentoEmitido() {
 }
 
 var dashboardSeguimientoXhr = null;
+var dashboardSeguimientoSolicitud = 0;
 
 function formatearNumeroDashboardSeguimiento(valor, decimalesMax, decimalesMin) {
     const numero = Number(valor);
@@ -650,6 +651,7 @@ function construirBadgeEstadoMaterialDashboardSeguimiento(estado) {
 function resetearModalDashboardSeguimiento() {
     const $modal = $('#modalDashboardSeguimiento');
 
+    dashboardSeguimientoSolicitud++;
     if (dashboardSeguimientoXhr) {
         dashboardSeguimientoXhr.abort();
         dashboardSeguimientoXhr = null;
@@ -658,16 +660,16 @@ function resetearModalDashboardSeguimiento() {
     $modal.removeData('id');
     $('#modalDashboardSeguimientoContexto [data-dashboard-field="id_previsita"]').text('-');
 
-    // Solo se limpian los DATOS REALES; los bloques DEMO conservan su contenido.
     ['cliente', 'cuit', 'presupuesto'].forEach(function (campo) {
         $modal.find(`[data-dashboard-field="${campo}"]`).text('-');
     });
     ['inicio', 'dias_transcurridos', 'monto_presupuestado'].forEach(function (kpi) {
         $modal.find(`[data-dashboard-kpi="${kpi}"]`).text('-');
     });
+    renderizarCircuitoDashboardSeguimiento({}, '-');
     $('#dashboardSeguimientoMaterialesBody').html('<tr><td colspan="10" class="text-center text-muted">Cargando datos...</td></tr>');
     $('#dashboardSeguimientoJornalesBody').html('<tr><td colspan="5" class="text-center text-muted">Cargando datos...</td></tr>');
-    resetearJornalesAnaliticaDashboardSeguimiento('<tr><td colspan="10" class="text-center text-muted">Cargando datos...</td></tr>');
+    resetearJornalesAnaliticaDashboardSeguimiento('Cargando datos...');
     $('#dashboardSeguimientoAutorizacionesBody').html('<span class="text-muted">Cargando datos...</span>');
     $modal.find('.dashboard-seguimiento-nota').remove();
 
@@ -766,78 +768,72 @@ function formatearFechaIsoDashboardSeguimiento(iso) {
     return partes ? `${partes[3]}/${partes[2]}/${partes[1]}` : '';
 }
 
-function resetearJornalesAnaliticaDashboardSeguimiento(filaResumen) {
+function mostrarAvisoResumenJornalesDashboardSeguimiento(mensaje) {
+    const $resumen = $('#dashboardSeguimientoJornalesResumen');
+    $resumen.find('[data-jornales-resumen-aviso]').text(mensaje).removeClass('d-none');
+    $resumen.find('[data-jornales-resumen-kpis]').addClass('d-none');
+    $resumen.find('[data-jornal-kpi]').attr('data-tono', 'gris').find('dd').text('');
+    $resumen.find('[data-jornal-kpi="estado"] i')
+        .removeClass('fa-check-circle fa-exclamation-circle').addClass('fa-info-circle');
+}
+
+function resetearJornalesAnaliticaDashboardSeguimiento(mensajeResumen) {
     $('#dashboardSeguimientoJornalesPeriodo, #dashboardSeguimientoJornalesAviso, #dashboardSeguimientoJornalesValorNota, #dashboardSeguimientoJornalesPendientes, #dashboardSeguimientoJornalesNota')
         .addClass('d-none')
         .text('');
-    $('#dashboardSeguimientoJornalesResumenBody').html(filaResumen);
+    mostrarAvisoResumenJornalesDashboardSeguimiento(mensajeResumen);
     $('#dashboardSeguimientoJornalesAgentesWrap').addClass('d-none');
     $('#dashboardSeguimientoJornalesAgentesBody').empty();
 }
 
-function construirBadgeEstadoJornalesDashboardSeguimiento(estadoConsumo) {
-    if (estadoConsumo === 'excedido') {
-        return '<span class="badge badge-danger">Excedido</span>';
-    }
-    if (estadoConsumo === 'dentro') {
-        return '<span class="badge badge-success">Dentro</span>';
-    }
-    return '<span class="badge badge-warning">No disponible</span>';
-}
-
-// Cantidad positiva que a 4 decimales se veria como 0: se muestra "< 0,0001" (el servidor la marca).
-function construirCeldaJornalesDashboardSeguimiento(valor, menorAlMinimo, claseColor) {
-    if (menorAlMinimo) {
-        const clase = claseColor ? ` ${claseColor} font-weight-bold` : '';
-        return `<td class="text-right${clase}">&lt; 0,0001</td>`;
-    }
-    if (claseColor) {
-        return construirCeldaCantidadResaltadaDashboardSeguimiento(valor, '', claseColor);
-    }
-    const atenuado = valor === null || valor === undefined ? ' text-muted' : '';
-    return `<td class="text-right${atenuado}">${escapeHtmlDocumentoEmitido(formatearCantidadDashboardSeguimiento(valor, ''))}</td>`;
-}
-
 function renderizarResumenJornalesDashboardSeguimiento(analitica, moneda) {
     const resumen = analitica.resumen || null;
-    const $body = $('#dashboardSeguimientoJornalesResumenBody');
+    const $resumen = $('#dashboardSeguimientoJornalesResumen');
     const $valorNota = $('#dashboardSeguimientoJornalesValorNota');
     if (!resumen) {
-        $body.html('<tr><td colspan="10" class="text-center text-muted">Sin presupuesto vigente</td></tr>');
+        mostrarAvisoResumenJornalesDashboardSeguimiento('Sin presupuesto vigente');
         $valorNota.addClass('d-none').text('');
         return;
     }
 
-    const sinUtilizado = resumen.utilizados === null || resumen.utilizados === undefined;
     const minimo = resumen.menor_al_minimo || {};
+    const disponible = valor => valor !== null && valor !== undefined;
+    const cantidad = campo => minimo[campo] ? '< 0,0001' : formatearCantidadDashboardSeguimiento(resumen[campo], '');
+    const importe = campo => disponible(resumen[campo]) ? formatearImporteDashboardSeguimiento(resumen[campo], moneda) : 'N/D';
+    const tonoInformativo = (campo, tono) => disponible(resumen[campo]) || minimo[campo] ? tono : 'gris';
+    const tonoPositivo = (campo, tono) => resumen[campo] > 0 || minimo[campo] ? tono : 'gris';
+    const excedido = resumen.estado_consumo === 'excedido';
+    const dentro = resumen.estado_consumo === 'dentro';
     let porcentaje = 'N/D';
-    let clasePorcentaje = 'text-center text-muted';
-    if (!sinUtilizado) {
-        clasePorcentaje = 'text-center';
-        if (resumen.porcentaje === null || resumen.porcentaje === undefined) {
-            porcentaje = 'N/A'; // presupuesto cero: porcentaje no aplicable
-        } else {
+    let tonoConsumo = 'gris';
+    if (disponible(resumen.utilizados)) {
+        porcentaje = 'N/A';
+        if (disponible(resumen.porcentaje)) {
             porcentaje = formatearNumeroDashboardSeguimiento(resumen.porcentaje, 1) + '%';
-            // Resaltado solo cuando hay excedente (100% exacto es neutro). Se usa el estado del servidor, que
-            // se decide sin redondear: un 100,0% con excedente minimo no queda como neutro.
-            if (resumen.estado_consumo === 'excedido') {
-                clasePorcentaje += ' text-danger font-weight-bold';
-            }
+            // Un porcentaje redondeado a 100% puede tener un excedente informado por el servidor.
+            tonoConsumo = excedido ? 'rojo' : 'gris';
         }
     }
 
-    $body.html(`<tr>
-        <td>Jornales</td>
-        <td class="text-right">${escapeHtmlDocumentoEmitido(formatearCantidadDashboardSeguimiento(resumen.presupuestados, ''))}</td>
-        ${construirCeldaJornalesDashboardSeguimiento(resumen.utilizados, minimo.utilizados, '')}
-        ${construirCeldaJornalesDashboardSeguimiento(resumen.saldo, minimo.saldo, 'text-success')}
-        ${construirCeldaJornalesDashboardSeguimiento(resumen.excedido, minimo.excedido, 'text-danger')}
-        <td class="${clasePorcentaje}">${escapeHtmlDocumentoEmitido(porcentaje)}</td>
-        <td class="text-right${resumen.importe_presupuestado === null ? ' text-muted' : ''}">${escapeHtmlDocumentoEmitido(resumen.importe_presupuestado === null ? 'N/D' : formatearImporteDashboardSeguimiento(resumen.importe_presupuestado, moneda))}</td>
-        ${construirCeldaImporteResaltadoDashboardSeguimiento(resumen.saldo_importe, moneda, 'text-success', true)}
-        ${construirCeldaImporteResaltadoDashboardSeguimiento(resumen.excedido_importe, moneda, 'text-danger', true)}
-        <td class="text-center">${construirBadgeEstadoJornalesDashboardSeguimiento(resumen.estado_consumo)}</td>
-    </tr>`);
+    const indicadores = {
+        presupuestados: [cantidad('presupuestados'), tonoInformativo('presupuestados', 'gris-azulado')],
+        utilizados: [cantidad('utilizados'), tonoInformativo('utilizados', 'azul')],
+        saldo: [cantidad('saldo'), tonoPositivo('saldo', 'verde')],
+        excedido: [cantidad('excedido'), tonoPositivo('excedido', 'rojo')],
+        consumo: [porcentaje, tonoConsumo],
+        importe_presupuestado: [importe('importe_presupuestado'), tonoInformativo('importe_presupuestado', 'petroleo')],
+        saldo_importe: [importe('saldo_importe'), tonoPositivo('saldo_importe', 'verde')],
+        excedido_importe: [importe('excedido_importe'), tonoPositivo('excedido_importe', 'rojo-intenso')],
+        estado: [excedido ? 'Excedido' : (dentro ? 'Dentro del presupuesto' : 'No disponible'), excedido ? 'rojo' : 'gris']
+    };
+    Object.entries(indicadores).forEach(function ([campo, [valor, tono]]) {
+        $resumen.find(`[data-jornal-kpi="${campo}"]`).attr('data-tono', tono).find('dd').text(valor);
+    });
+    $resumen.find('[data-jornal-kpi="estado"] i')
+        .removeClass('fa-info-circle fa-check-circle fa-exclamation-circle')
+        .addClass(excedido ? 'fa-exclamation-circle' : (dentro ? 'fa-check-circle' : 'fa-info-circle'));
+    $resumen.find('[data-jornales-resumen-aviso]').text('').addClass('d-none');
+    $resumen.find('[data-jornales-resumen-kpis]').removeClass('d-none');
 
     // Los importes llegan calculados del servidor: aqui solo se muestran.
     const sinValor = resumen.valor_promedio_jornal === null || resumen.valor_promedio_jornal === undefined;
@@ -1003,6 +999,36 @@ function renderizarAutorizacionesDashboardSeguimiento(aut) {
     $cont.html(partes.join(''));
 }
 
+function renderizarCircuitoDashboardSeguimiento(data, vacio = 'N/D') {
+    const $modal = $('#modalDashboardSeguimiento');
+    const estado = data.identificacion?.estado_actual || {};
+    const materiales = data.kpis?.materiales_solicitados || {};
+    const etapas = data.etapas || {};
+    $modal.find('[data-dashboard-field="estado_actual"]')
+        .text(estado.etiqueta || vacio)
+        .attr('title', [estado.secundario, estado.motivo].filter(Boolean).join(' · '));
+    $modal.find('[data-dashboard-kpi="materiales_solicitados"]')
+        .text(materiales.valor === null || materiales.valor === undefined
+            ? materiales.estado || vacio : `${formatearNumeroDashboardSeguimiento(materiales.valor, 1)}%`)
+        .attr('title', materiales.motivo || '');
+
+    const colores = { 'Finalizada': 'success', 'En curso': 'info', 'Pendiente': 'warning', 'Rechazada': 'danger', 'Cancelada': 'secondary' };
+    $modal.find('#dashboardSeguimientoEtapasBody [data-etapa]').each(function () {
+        const $fila = $(this);
+        const etapa = etapas[$fila.attr('data-etapa')] || {};
+        const estadoEtapa = etapa.estado || vacio;
+        const fin = formatearFechaIsoDashboardSeguimiento(etapa.fin)
+            || (estadoEtapa === 'En curso' && etapa.fin === null ? 'Sin informar' : vacio);
+        $fila.attr('title', etapa.motivo || '');
+        $fila.find('[data-etapa-field="inicio"]').text(formatearFechaIsoDashboardSeguimiento(etapa.inicio) || vacio);
+        $fila.find('[data-etapa-field="fin"]').text(fin);
+        $fila.find('[data-etapa-field="dias"]').text(etapa.dias ?? vacio);
+        $fila.find('[data-etapa-field="estado"]')
+            .removeClass('badge-success badge-info badge-warning badge-danger badge-secondary')
+            .addClass(`badge-${colores[estadoEtapa] || 'secondary'}`).text(estadoEtapa);
+    });
+}
+
 function renderizarDashboardSeguimiento(data) {
     const $modal = $('#modalDashboardSeguimiento');
     const ident = data.identificacion || {};
@@ -1026,25 +1052,30 @@ function renderizarDashboardSeguimiento(data) {
             : `${monto.moneda ? monto.moneda + ' ' : ''}${formatearNumeroDashboardSeguimiento(monto.valor, 2)}`
     );
 
+    renderizarCircuitoDashboardSeguimiento(data);
     renderizarMaterialesDashboardSeguimiento(data.materiales, data.materiales_meta, monto.moneda);
     renderizarJornalesDashboardSeguimiento(data.jornales, monto.moneda, data.jornales_analitica);
     renderizarAutorizacionesDashboardSeguimiento(data.autorizaciones);
 }
 
 function mostrarErrorDashboardSeguimiento(mensaje) {
+    renderizarCircuitoDashboardSeguimiento({});
     $('#dashboardSeguimientoEstadoCarga')
         .removeClass('d-none')
         .addClass('text-danger')
         .text(mensaje);
     $('#dashboardSeguimientoMaterialesBody').html('<tr><td colspan="10" class="text-center text-muted">-</td></tr>');
     $('#dashboardSeguimientoJornalesBody').html('<tr><td colspan="5" class="text-center text-muted">-</td></tr>');
-    resetearJornalesAnaliticaDashboardSeguimiento('<tr><td colspan="10" class="text-center text-muted">-</td></tr>');
+    resetearJornalesAnaliticaDashboardSeguimiento('-');
     $('#dashboardSeguimientoAutorizacionesBody').html('<span class="text-muted">-</span>');
 }
 
 function cargarDashboardSeguimiento(idPrevisita) {
+    const solicitud = ++dashboardSeguimientoSolicitud;
     const $estado = $('#dashboardSeguimientoEstadoCarga');
     $estado.removeClass('d-none text-danger').text('Cargando datos...');
+    const esVigente = () => solicitud === dashboardSeguimientoSolicitud
+        && Number($('#modalDashboardSeguimiento').data('id')) === Number(idPrevisita);
 
     dashboardSeguimientoXhr = $.ajax({
         url: '../03-controller/presupuestos_guardar.php',
@@ -1057,7 +1088,7 @@ function cargarDashboardSeguimiento(idPrevisita) {
         },
         success: function (response) {
             // Descarta respuestas de una apertura anterior.
-            if (Number($('#modalDashboardSeguimiento').data('id')) !== Number(idPrevisita)) {
+            if (!esVigente()) {
                 return;
             }
             if (!response || response.ok !== true || !response.data) {
@@ -1068,13 +1099,15 @@ function cargarDashboardSeguimiento(idPrevisita) {
             renderizarDashboardSeguimiento(response.data);
         },
         error: function (xhr, estado) {
-            if (estado === 'abort' || Number($('#modalDashboardSeguimiento').data('id')) !== Number(idPrevisita)) {
+            if (estado === 'abort' || !esVigente()) {
                 return;
             }
             mostrarErrorDashboardSeguimiento('No se pudieron cargar los datos reales del Panel.');
         },
         complete: function () {
-            dashboardSeguimientoXhr = null;
+            if (esVigente()) {
+                dashboardSeguimientoXhr = null;
+            }
         }
     });
 }

@@ -12,6 +12,7 @@ require_once __DIR__ . '/conectDB.php';
 require_once __DIR__ . '/schemaIntrospectionModel.php';
 require_once __DIR__ . '/presupuestoGeneradoModel.php';
 require_once __DIR__ . '/seguimientoJornalesModel.php';
+require_once __DIR__ . '/seguimientoDashboardCircuitoModel.php';
 
 if (!function_exists('dashboardSeguimientoRedondearCantidad')) {
     function dashboardSeguimientoRedondearCantidad($valor): float
@@ -285,6 +286,9 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
             'otro_presupuesto' => 0,
             'sin_historial_formal' => [],
         ];
+        $lineasMaterial = [];
+        $solicitadoPorClave = [];
+        $historialKpiSuficiente = false;
 
         if ($idPresupuesto > 0) {
             $ordenMaterial = columna_existe($db, 'presupuesto_tarea_material', 'orden') ? 'ptm.orden ASC, ' : '';
@@ -292,7 +296,7 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
                 $db,
                 "
                 SELECT ptm.id_ptm, ptm.id_material, ptm.nombre_material, ptm.cantidad,
-                       ptm.subtotal_fila,
+                       ptm.subtotal_fila, pt.incluir_en_total,
                        pt.nro AS tarea_nro,
                        COALESCE(NULLIF(TRIM(ptm.unidad_venta), ''), NULLIF(TRIM(m.unidad_venta), '')) AS unidad
                 FROM presupuesto_tarea_material ptm
@@ -345,10 +349,11 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
             }
 
             // Pedidos confirmados (persistencia formal). El snapshot editable NO se cuenta como solicitado.
-            $solicitadoPorClave = [];
             $adicionalesConfirmados = [];
             $numerosConfirmados = [];
-            if (tabla_existe($db, 'pedido_materiales_pedidos') && tabla_existe($db, 'pedido_materiales_pedido_detalles')) {
+            $confirmadosDeTodosLosPresupuestos = [];
+            $pedidosDisponibles = tabla_existe($db, 'pedido_materiales_pedidos') && tabla_existe($db, 'pedido_materiales_pedido_detalles');
+            if ($pedidosDisponibles) {
                 $cabeceras = dashboardSeguimientoEjecutarFilas(
                     $db,
                     "SELECT numero_pedido, id_presupuesto FROM pedido_materiales_pedidos WHERE id_previsita = ? AND estado = 'confirmado'",
@@ -356,6 +361,7 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
                     [$idPrevisita]
                 );
                 foreach ($cabeceras as $cabecera) {
+                    $confirmadosDeTodosLosPresupuestos[(int)$cabecera['numero_pedido']] = true;
                     if ((int)$cabecera['id_presupuesto'] === $idPresupuesto) {
                         $numerosConfirmados[(int)$cabecera['numero_pedido']] = true;
                     } else {
@@ -369,6 +375,7 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
                     "
                     SELECT d.tipo_fila, d.id_material, d.tarea_nro,
                            MAX(d.material_texto) AS material_texto,
+                           SUM(CASE WHEN d.estado_autorizacion IN ('sin_solicitud', 'autorizada') THEN d.cantidad_pedido ELSE 0 END) AS cantidad_kpi,
                            SUM(d.cantidad_pedido) AS cantidad
                     FROM pedido_materiales_pedido_detalles d
                     INNER JOIN pedido_materiales_pedidos p
@@ -387,6 +394,7 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
                     if ((string)$detalle['tipo_fila'] === 'presupuestado') {
                         $solicitadoPorClave[$clave] = [
                             'cantidad' => dashboardSeguimientoRedondearCantidad($detalle['cantidad']),
+                            'cantidad_kpi' => $detalle['cantidad_kpi'],
                             'material' => trim((string)$detalle['material_texto']),
                             'id_material' => (int)$detalle['id_material'],
                             'usada' => false,
@@ -403,11 +411,20 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
             if (tabla_existe($db, 'pedido_materiales_snapshots')) {
                 $snapshot = dashboardSeguimientoEjecutarFilas(
                     $db,
-                    'SELECT pedido_activo FROM pedido_materiales_snapshots WHERE id_previsita = ? LIMIT 1',
+                    'SELECT pedido_activo, finalizado FROM pedido_materiales_snapshots WHERE id_previsita = ? LIMIT 1',
                     'i',
                     [$idPrevisita]
                 )[0] ?? null;
                 $pedidoActivo = $snapshot ? (int)$snapshot['pedido_activo'] : 1;
+                // Para el KPI, un ciclo de otro presupuesto prueba que existio, pero no aporta cantidades.
+                $ultimoEsperado = $pedidoActivo - (empty($snapshot['finalizado']) ? 1 : 0);
+                $historialKpiSuficiente = $pedidosDisponibles && $pedidoActivo >= 1;
+                for ($numero = 1; $numero <= $ultimoEsperado; $numero++) {
+                    if (!isset($confirmadosDeTodosLosPresupuestos[$numero])) {
+                        $historialKpiSuficiente = false;
+                        break;
+                    }
+                }
                 for ($numero = 1; $numero < $pedidoActivo; $numero++) {
                     if (!isset($numerosConfirmados[$numero])) {
                         $pedidosInfo['sin_historial_formal'][] = $numero;
@@ -566,6 +583,18 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
             : null;
         unset($jornalesAnalitica['utilizados_exactos']);
 
+        try {
+            $circuito = dashboardCircuitoDatosEnConexion($db, $previsita,
+                $idPresupuesto > 0 ? $vigente : null, $jornalesAnalitica);
+        } catch (Throwable $errorCircuito) {
+            error_log('Panel de Seguimiento - circuito: ' . $errorCircuito->getMessage());
+            $circuito = [
+                'estado' => ['etiqueta' => 'N/D', 'secundario' => '', 'motivo' => 'No se pudo consultar el circuito.'],
+                'pedidos_habilitados' => null,
+                'etapas' => [],
+            ];
+        }
+
         return [
             'identificacion' => [
                 'id_previsita' => (int)$previsita['id_previsita'],
@@ -573,12 +602,16 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
                 'cuit' => trim((string)($previsita['cuit'] ?? '')),
                 'presupuesto' => $presupuestoVisible,
                 'tiene_presupuesto' => $idPresupuesto > 0,
+                'estado_actual' => $circuito['estado'],
             ],
             'kpis' => [
                 'inicio' => $inicio,
                 'dias_transcurridos' => dashboardSeguimientoDiasTranscurridos($logAlta),
                 'monto_presupuestado' => $monto,
+                'materiales_solicitados' => dashboardCircuitoMateriales($lineasMaterial, $solicitadoPorClave,
+                    $historialKpiSuficiente, $circuito['pedidos_habilitados']),
             ],
+            'etapas' => $circuito['etapas'],
             'materiales' => $materiales,
             'materiales_meta' => [
                 'pedidos_confirmados' => $pedidosInfo['confirmados'],
