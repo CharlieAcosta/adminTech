@@ -9,6 +9,91 @@
       max-width: min(95vw, 1560px);
     }
   }
+
+  #dashboardSeguimientoJornalesResumen .dashboard-jornales-kpis {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .5rem;
+    margin: 0;
+  }
+
+  #dashboardSeguimientoJornalesResumen .dashboard-jornales-kpis + .dashboard-jornales-kpis {
+    margin-top: .5rem;
+  }
+
+  #dashboardSeguimientoJornalesResumen .dashboard-jornal-kpi {
+    --fondo-kpi: #6c757d;
+    min-width: 0;
+    border-radius: .5rem;
+    overflow: hidden;
+    color: #fff;
+    background: var(--fondo-kpi);
+    text-align: center;
+  }
+
+  #dashboardSeguimientoJornalesResumen [data-tono="gris-azulado"] { --fondo-kpi: #405f73; }
+  #dashboardSeguimientoJornalesResumen [data-tono="azul"] { --fondo-kpi: #0075cd; }
+  #dashboardSeguimientoJornalesResumen [data-tono="petroleo"] { --fondo-kpi: #193b59; }
+  #dashboardSeguimientoJornalesResumen [data-tono="verde"] { --fondo-kpi: #288329; }
+  #dashboardSeguimientoJornalesResumen [data-tono="rojo"] { --fondo-kpi: #c82333; }
+  #dashboardSeguimientoJornalesResumen [data-tono="rojo-intenso"] { --fondo-kpi: #b51b25; }
+
+  #dashboardSeguimientoJornalesResumen dt {
+    padding: .1875rem .625rem;
+    background: rgba(0, 0, 0, .14);
+    font-size: .6875rem;
+    line-height: 1.125;
+    text-transform: uppercase;
+  }
+
+  #dashboardSeguimientoJornalesResumen dt i {
+    margin-right: .3rem;
+  }
+
+  #dashboardSeguimientoJornalesResumen dd {
+    display: grid;
+    align-content: center;
+    min-height: 2.3125rem;
+    padding: .25rem .625rem;
+    margin: 0;
+    font-family: "Arial Black", "Arial", sans-serif;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    font-size: clamp(1.25rem, 2vw, 1.625rem);
+    line-height: 1.1;
+    overflow-wrap: anywhere;
+  }
+
+  #dashboardSeguimientoJornalesResumen .dashboard-jornales-kpis--importes dd {
+    font-size: clamp(1.125rem, 1.6vw, 1.375rem);
+  }
+
+  #dashboardSeguimientoJornalesResumen [data-jornal-kpi="estado"] dd {
+    font-size: clamp(1rem, 1.25vw, 1.125rem);
+    text-transform: uppercase;
+  }
+
+  @media (max-width: 575.98px) {
+    #dashboardSeguimientoJornalesResumen .dashboard-jornales-kpis--importes {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (min-width: 768px) {
+    #dashboardSeguimientoJornalesResumen .dashboard-jornales-kpis--cantidades {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  @media (min-width: 1200px) {
+    #dashboardSeguimientoJornalesResumen .dashboard-jornales-kpis--cantidades {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+
+    #dashboardSeguimientoJornalesResumen .dashboard-jornales-kpis--importes {
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, .85fr);
+    }
+  }
 </style>
 <!-- Modal: Panel de analitica -->
 <div class="modal fade" id="modalDashboardSeguimiento" tabindex="-1" role="dialog" aria-labelledby="modalDashboardSeguimientoLabel" aria-hidden="true" data-backdrop="static" data-keyboard="false">
@@ -35,30 +120,26 @@
       </div>
 
       <div class="modal-body" id="modalDashboardSeguimientoBody">
-        <!--
-          PANEL DE ANALITICA - V1 DE INTEGRACION REAL
-          DATO REAL: se completa por AJAX (obtenerDashboardSeguimiento).
-          DATO DEMO: Estado actual, KPI Materiales solicitados y Duracion del circuito.
-        -->
+        <!-- El Panel se completa por AJAX (obtenerDashboardSeguimiento). -->
         <div id="dashboardSeguimientoEstadoCarga" class="text-muted small mb-2 d-none"></div>
         <div class="card card-outline card-secondary mb-3">
           <div class="card-body py-2">
             <div class="row">
               <div class="col-12 col-md-3 mb-2 mb-md-0">
-                <span class="text-muted d-block small text-uppercase">Cliente <span class="badge badge-success ml-1">DATO REAL</span></span>
+                <span class="text-muted d-block small text-uppercase">Cliente</span>
                 <span class="font-weight-bold" data-dashboard-field="cliente">-</span>
               </div>
               <div class="col-12 col-md-3 mb-2 mb-md-0">
-                <span class="text-muted d-block small text-uppercase">CUIT <span class="badge badge-success ml-1">DATO REAL</span></span>
+                <span class="text-muted d-block small text-uppercase">CUIT</span>
                 <span class="font-weight-bold" data-dashboard-field="cuit">-</span>
               </div>
               <div class="col-12 col-md-3 mb-2 mb-md-0">
-                <span class="text-muted d-block small text-uppercase">Presupuesto <span class="badge badge-success ml-1">DATO REAL</span></span>
+                <span class="text-muted d-block small text-uppercase">Presupuesto</span>
                 <span class="font-weight-bold" data-dashboard-field="presupuesto">-</span>
               </div>
               <div class="col-12 col-md-3">
-                <span class="text-muted d-block small text-uppercase">Estado actual <span class="badge badge-warning ml-1">DATO DEMO</span></span>
-                <span class="badge badge-info" data-dashboard-field="estado_actual">En ejecuci&oacute;n</span>
+                <span class="text-muted d-block small text-uppercase">Estado actual</span>
+                <span class="badge badge-info" data-dashboard-field="estado_actual" tabindex="0">-</span>
               </div>
             </div>
           </div>
@@ -69,7 +150,7 @@
             <div class="info-box">
               <span class="info-box-icon bg-info elevation-1"><i class="fas fa-calendar-alt"></i></span>
               <div class="info-box-content">
-                <span class="info-box-text">Inicio del circuito <span class="badge badge-success ml-1">DATO REAL</span></span>
+                <span class="info-box-text">Inicio del circuito</span>
                 <span class="info-box-number" data-dashboard-kpi="inicio">-</span>
               </div>
             </div>
@@ -79,7 +160,7 @@
             <div class="info-box">
               <span class="info-box-icon bg-success elevation-1"><i class="fas fa-clock"></i></span>
               <div class="info-box-content">
-                <span class="info-box-text">D&iacute;as transcurridos <span class="badge badge-success ml-1">DATO REAL</span></span>
+                <span class="info-box-text">D&iacute;as transcurridos</span>
                 <span class="info-box-number" data-dashboard-kpi="dias_transcurridos">-</span>
               </div>
             </div>
@@ -89,7 +170,7 @@
             <div class="info-box">
               <span class="info-box-icon bg-warning elevation-1"><i class="fas fa-dollar-sign"></i></span>
               <div class="info-box-content">
-                <span class="info-box-text">Monto presupuestado <span class="badge badge-success ml-1">DATO REAL</span></span>
+                <span class="info-box-text">Monto presupuestado</span>
                 <span class="info-box-number" data-dashboard-kpi="monto_presupuestado">-</span>
               </div>
             </div>
@@ -99,8 +180,8 @@
             <div class="info-box">
               <span class="info-box-icon bg-secondary elevation-1"><i class="fas fa-dolly-flatbed"></i></span>
               <div class="info-box-content">
-                <span class="info-box-text">Materiales solicitados <span class="badge badge-warning ml-1">DATO DEMO</span></span>
-                <span class="info-box-number" data-dashboard-kpi="materiales_solicitados">82%</span>
+                <span class="info-box-text" tabindex="0" title="Avance promedio de la solicitud confirmada de materiales presupuestados. No mide entrega ni consumo.">Materiales solicitados</span>
+                <span class="info-box-number" data-dashboard-kpi="materiales_solicitados">-</span>
               </div>
             </div>
           </div>
@@ -109,7 +190,7 @@
         <div class="card card-outline card-primary mb-3 collapsed-card dashboard-seguimiento-card">
           <div class="card-header py-2">
             <h5 class="card-title mb-0">
-              <i class="fas fa-tasks mr-2"></i>Duraci&oacute;n del circuito <span class="badge badge-warning ml-1">DATO DEMO</span>
+              <i class="fas fa-tasks mr-2"></i>Duraci&oacute;n del circuito
             </h5>
             <div class="card-tools">
               <button type="button" class="btn btn-tool" data-card-widget="collapse" aria-label="Expandir o contraer">
@@ -130,47 +211,47 @@
                   </tr>
                 </thead>
                 <tbody id="dashboardSeguimientoEtapasBody">
-                  <tr>
+                  <tr data-etapa="previsita">
                     <td>Previsita / solicitud</td>
-                    <td class="text-center">12/06/2026</td>
-                    <td class="text-center">14/06/2026</td>
-                    <td class="text-center">2</td>
-                    <td class="text-center"><span class="badge badge-success">Finalizada</span></td>
+                    <td class="text-center" data-etapa-field="inicio">-</td>
+                    <td class="text-center" data-etapa-field="fin">-</td>
+                    <td class="text-center" data-etapa-field="dias">-</td>
+                    <td class="text-center"><span class="badge badge-secondary" data-etapa-field="estado">-</span></td>
                   </tr>
-                  <tr>
+                  <tr data-etapa="visita">
                     <td>Visita</td>
-                    <td class="text-center">15/06/2026</td>
-                    <td class="text-center">18/06/2026</td>
-                    <td class="text-center">3</td>
-                    <td class="text-center"><span class="badge badge-success">Finalizada</span></td>
+                    <td class="text-center" data-etapa-field="inicio">-</td>
+                    <td class="text-center" data-etapa-field="fin">-</td>
+                    <td class="text-center" data-etapa-field="dias">-</td>
+                    <td class="text-center"><span class="badge badge-secondary" data-etapa-field="estado">-</span></td>
                   </tr>
-                  <tr>
+                  <tr data-etapa="presupuesto">
                     <td>Presupuesto</td>
-                    <td class="text-center">19/06/2026</td>
-                    <td class="text-center">25/06/2026</td>
-                    <td class="text-center">6</td>
-                    <td class="text-center"><span class="badge badge-success">Finalizada</span></td>
+                    <td class="text-center" data-etapa-field="inicio">-</td>
+                    <td class="text-center" data-etapa-field="fin">-</td>
+                    <td class="text-center" data-etapa-field="dias">-</td>
+                    <td class="text-center"><span class="badge badge-secondary" data-etapa-field="estado">-</span></td>
                   </tr>
-                  <tr>
+                  <tr data-etapa="comercial">
                     <td>Circuito comercial</td>
-                    <td class="text-center">26/06/2026</td>
-                    <td class="text-center">04/07/2026</td>
-                    <td class="text-center">8</td>
-                    <td class="text-center"><span class="badge badge-success">Finalizada</span></td>
+                    <td class="text-center" data-etapa-field="inicio">-</td>
+                    <td class="text-center" data-etapa-field="fin">-</td>
+                    <td class="text-center" data-etapa-field="dias">-</td>
+                    <td class="text-center"><span class="badge badge-secondary" data-etapa-field="estado">-</span></td>
                   </tr>
-                  <tr>
+                  <tr data-etapa="oc">
                     <td>Orden de compra</td>
-                    <td class="text-center">05/07/2026</td>
-                    <td class="text-center">09/07/2026</td>
-                    <td class="text-center">4</td>
-                    <td class="text-center"><span class="badge badge-success">Finalizada</span></td>
+                    <td class="text-center" data-etapa-field="inicio">-</td>
+                    <td class="text-center" data-etapa-field="fin">-</td>
+                    <td class="text-center" data-etapa-field="dias">-</td>
+                    <td class="text-center"><span class="badge badge-secondary" data-etapa-field="estado">-</span></td>
                   </tr>
-                  <tr>
-                    <td>Ejecuci&oacute;n / materiales</td>
-                    <td class="text-center">10/07/2026</td>
-                    <td class="text-center">-</td>
-                    <td class="text-center">47</td>
-                    <td class="text-center"><span class="badge badge-info">En curso</span></td>
+                  <tr data-etapa="ejecucion">
+                    <td>Ejecuci&oacute;n de obra</td>
+                    <td class="text-center" data-etapa-field="inicio">-</td>
+                    <td class="text-center" data-etapa-field="fin">-</td>
+                    <td class="text-center" data-etapa-field="dias">-</td>
+                    <td class="text-center"><span class="badge badge-secondary" data-etapa-field="estado">-</span></td>
                   </tr>
                 </tbody>
               </table>
@@ -181,7 +262,7 @@
         <div class="card card-outline card-info mb-3 collapsed-card dashboard-seguimiento-card">
           <div class="card-header py-2">
             <h5 class="card-title mb-0">
-              <i class="fas fa-dolly-flatbed mr-2"></i>Materiales <span class="badge badge-success ml-1">DATO REAL</span>
+              <i class="fas fa-dolly-flatbed mr-2"></i>Materiales
             </h5>
             <div class="card-tools">
               <button type="button" class="btn btn-tool" data-card-widget="collapse" aria-label="Expandir o contraer">
@@ -217,7 +298,7 @@
         <div class="card card-outline card-info mb-3 collapsed-card dashboard-seguimiento-card">
           <div class="card-header py-2">
             <h5 class="card-title mb-0">
-              <i class="fas fa-users mr-2"></i>Jornales <span class="badge badge-success ml-1">DATO REAL</span>
+              <i class="fas fa-users mr-2"></i>Jornales
             </h5>
             <div class="card-tools">
               <button type="button" class="btn btn-tool" data-card-widget="collapse" aria-label="Expandir o contraer">
@@ -229,26 +310,50 @@
             <div id="dashboardSeguimientoJornalesPeriodo" class="small text-muted mb-2 d-none"></div>
             <div id="dashboardSeguimientoJornalesAviso" class="alert alert-warning py-2 px-3 small mb-2 d-none" role="alert"></div>
 
-            <div class="table-responsive mb-2">
-              <table class="table table-bordered table-sm table-hover mb-0">
-                <thead class="thead-light">
-                  <tr>
-                    <th>Concepto</th>
-                    <th class="text-center">Presupuestado</th>
-                    <th class="text-center">Utilizado</th>
-                    <th class="text-center">Saldo</th>
-                    <th class="text-center">Excedido</th>
-                    <th class="text-center">%</th>
-                    <th class="text-center">Importe presupuestado</th>
-                    <th class="text-center">Saldo importe</th>
-                    <th class="text-center">Excedido importe</th>
-                    <th class="text-center">Estado</th>
-                  </tr>
-                </thead>
-                <tbody id="dashboardSeguimientoJornalesResumenBody">
-                  <tr><td colspan="10" class="text-center text-muted">Cargando datos...</td></tr>
-                </tbody>
-              </table>
+            <div id="dashboardSeguimientoJornalesResumen" class="mb-2">
+              <p class="text-center text-muted mb-0" data-jornales-resumen-aviso role="status">Cargando datos...</p>
+              <div class="d-none" data-jornales-resumen-kpis>
+                <dl class="dashboard-jornales-kpis dashboard-jornales-kpis--cantidades">
+                  <div class="dashboard-jornal-kpi" data-jornal-kpi="presupuestados" data-tono="gris">
+                    <dt><i class="fas fa-clipboard-list" aria-hidden="true"></i> Presupuestado</dt>
+                    <dd></dd>
+                  </div>
+                  <div class="dashboard-jornal-kpi" data-jornal-kpi="utilizados" data-tono="gris">
+                    <dt><i class="fas fa-calendar-check" aria-hidden="true"></i> Utilizado</dt>
+                    <dd></dd>
+                  </div>
+                  <div class="dashboard-jornal-kpi" data-jornal-kpi="saldo" data-tono="gris">
+                    <dt><i class="fas fa-balance-scale" aria-hidden="true"></i> Saldo</dt>
+                    <dd></dd>
+                  </div>
+                  <div class="dashboard-jornal-kpi" data-jornal-kpi="excedido" data-tono="gris">
+                    <dt><i class="fas fa-chart-line" aria-hidden="true"></i> Excedido</dt>
+                    <dd></dd>
+                  </div>
+                  <div class="dashboard-jornal-kpi" data-jornal-kpi="consumo" data-tono="gris">
+                    <dt><i class="fas fa-percent" aria-hidden="true"></i> Consumo</dt>
+                    <dd></dd>
+                  </div>
+                </dl>
+                <dl class="dashboard-jornales-kpis dashboard-jornales-kpis--importes">
+                  <div class="dashboard-jornal-kpi" data-jornal-kpi="importe_presupuestado" data-tono="gris">
+                    <dt><i class="fas fa-coins" aria-hidden="true"></i> Importe presupuestado</dt>
+                    <dd></dd>
+                  </div>
+                  <div class="dashboard-jornal-kpi" data-jornal-kpi="saldo_importe" data-tono="gris">
+                    <dt><i class="fas fa-coins" aria-hidden="true"></i> Saldo importe</dt>
+                    <dd></dd>
+                  </div>
+                  <div class="dashboard-jornal-kpi" data-jornal-kpi="excedido_importe" data-tono="gris">
+                    <dt><i class="fas fa-coins" aria-hidden="true"></i> Excedido importe</dt>
+                    <dd></dd>
+                  </div>
+                  <div class="dashboard-jornal-kpi" data-jornal-kpi="estado" data-tono="gris">
+                    <dt><i class="fas fa-info-circle" aria-hidden="true"></i> Estado</dt>
+                    <dd></dd>
+                  </div>
+                </dl>
+              </div>
             </div>
             <div id="dashboardSeguimientoJornalesValorNota" class="small text-muted mb-2 d-none"></div>
 
@@ -294,7 +399,7 @@
         <div class="card card-outline card-warning mb-0 collapsed-card dashboard-seguimiento-card">
           <div class="card-header py-2">
             <h5 class="card-title mb-0">
-              <i class="fas fa-clipboard-check mr-2"></i>Adicionales / autorizaciones <span class="badge badge-success ml-1">DATO REAL</span>
+              <i class="fas fa-clipboard-check mr-2"></i>Adicionales / autorizaciones
             </h5>
             <div class="card-tools">
               <button type="button" class="btn btn-tool" data-card-widget="collapse" aria-label="Expandir o contraer">
