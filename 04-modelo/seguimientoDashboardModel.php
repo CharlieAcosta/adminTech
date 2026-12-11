@@ -5,10 +5,13 @@
 // Cantidad de consultas constante (sin N+1): previsita, presupuesto vigente, lineas de
 // materiales, lineas de mano de obra, pedidos confirmados, snapshot, autorizaciones y
 // catalogo de unidades de materiales adicionales.
+// Jornales utilizados (ETAPA 3): los calcula seguimientoJornalesModel.php (solo lectura, constante de
+// consultas) y se adjuntan en 'jornales_analitica'; la clave 'jornales' conserva el detalle presupuestado.
 
 require_once __DIR__ . '/conectDB.php';
 require_once __DIR__ . '/schemaIntrospectionModel.php';
 require_once __DIR__ . '/presupuestoGeneradoModel.php';
+require_once __DIR__ . '/seguimientoJornalesModel.php';
 
 if (!function_exists('dashboardSeguimientoRedondearCantidad')) {
     function dashboardSeguimientoRedondearCantidad($valor): float
@@ -50,6 +53,69 @@ if (!function_exists('dashboardSeguimientoImportesSaldoExcedido')) {
         return [
             'saldo_importe' => round($importePresupuestado * $saldo / $presupuestado, 2),
             'excedido_importe' => round($importePresupuestado * $excedido / $presupuestado, 2),
+        ];
+    }
+}
+
+if (!function_exists('dashboardSeguimientoResumenJornales')) {
+    /**
+     * Resumen presupuestado / utilizado de Jornales (D9 + 10.1). Se calcula con precision completa y se redondea
+     * unicamente al armar la respuesta (jornales 4 decimales, porcentaje 1, importes 2). La diferencia no usa
+     * dashboardSeguimientoSaldoExcedido porque ese helper, compartido con Materiales, redondea antes de valorizar.
+     * Saldo = max(presupuestados - utilizados, 0); Excedido = max(utilizados - presupuestados, 0);
+     * porcentaje = utilizados / presupuestados * 100 (no aplicable con presupuesto cero).
+     * Sin utilizados conocidos (calculo no disponible) no se informa saldo, excedido ni porcentaje: no se asume cero.
+     *
+     * Valorizacion (estimacion a valores del presupuesto, no es costo salarial): saldo y excedido se valorizan al
+     * jornal promedio PONDERADO de las lineas incluidas (importe presupuestado / jornales presupuestados), con la
+     * misma valorizacion que Materiales (sin redondear el unitario ni las cantidades antes de multiplicar).
+     * Los pendientes no intervienen.
+     * Importe desconocido o negativo, o presupuesto sin jornales => null (N/D); un importe real de 0 produce 0.
+     */
+    function dashboardSeguimientoResumenJornales(float $presupuestados, ?float $utilizados, ?float $importePresupuestado = null): array
+    {
+        $saldo = null;
+        $excedido = null;
+        if ($utilizados !== null) {
+            $diferencia = $presupuestados - $utilizados;
+            // Solo ruido de coma flotante (p. ej. al sumar tercios); no es un redondeo de negocio.
+            if (abs($diferencia) < 1e-9) {
+                $diferencia = 0.0;
+            }
+            $saldo = $diferencia > 0 ? $diferencia : 0.0;
+            $excedido = $diferencia < 0 ? -$diferencia : 0.0;
+        }
+        if ($importePresupuestado !== null && (!is_finite($importePresupuestado) || $importePresupuestado < 0)) {
+            $importePresupuestado = null;
+        }
+        $importes = dashboardSeguimientoImportesSaldoExcedido($presupuestados, $saldo, $excedido, $importePresupuestado);
+        $redondear = static fn(?float $v): ?float => $v === null ? null : dashboardSeguimientoRedondearCantidad($v);
+        $minimo = static fn(?float $v): bool => $v !== null && seguimientoJornalesMenorAlMinimo($v);
+
+        return [
+            'presupuestados' => dashboardSeguimientoRedondearCantidad($presupuestados),
+            'utilizados' => $redondear($utilizados),
+            'saldo' => $redondear($saldo),
+            'excedido' => $redondear($excedido),
+            // Positivos que a 4 decimales se verian como 0: se informan para no mostrar un cero enganoso.
+            'menor_al_minimo' => [
+                'utilizados' => $minimo($utilizados),
+                'saldo' => $minimo($saldo),
+                'excedido' => $minimo($excedido),
+            ],
+            'porcentaje' => ($utilizados !== null && $presupuestados > 0)
+                ? round($utilizados / $presupuestados * 100, 1)
+                : null,
+            'estado_consumo' => $utilizados === null
+                ? null
+                : ($excedido > 0 ? 'excedido' : 'dentro'),
+            'importe_presupuestado' => $importePresupuestado === null ? null : round($importePresupuestado, 2),
+            // Solo informativo (redondeado para mostrar): los importes se calculan desde el importe total.
+            'valor_promedio_jornal' => ($importePresupuestado !== null && $presupuestados > 0)
+                ? round($importePresupuestado / $presupuestados, 2)
+                : null,
+            'saldo_importe' => $importes['saldo_importe'],
+            'excedido_importe' => $importes['excedido_importe'],
         ];
     }
 }
@@ -211,6 +277,9 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
 
         $materiales = [];
         $jornales = [];
+        $jornalesPresupuestadosRaw = 0.0;
+        $importeJornalesPresupuestado = 0.0;
+        $importeJornalesCompleto = true;
         $pedidosInfo = [
             'confirmados' => 0,
             'otro_presupuesto' => 0,
@@ -246,15 +315,24 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
                 FROM presupuesto_tarea_mano_obra mo
                 INNER JOIN presupuesto_tareas pt ON pt.id_presu_tarea = mo.id_presu_tarea
                 WHERE pt.id_presupuesto = ?
+                  AND pt.incluir_en_total <> 0
                 ORDER BY pt.nro ASC, {$ordenManoObra}mo.id_ptmo ASC
                 ",
                 'i',
                 [$idPresupuesto]
             );
 
+            // D9: solo tareas incluidas en el total del presupuesto vigente (incluir_en_total, NOT NULL DEFAULT 1:
+            // el mismo criterio con que presupuestoGeneradoModel acumula el total de la cabecera).
             foreach ($lineasManoObra as $linea) {
                 $personas = dashboardSeguimientoRedondearCantidad($linea['cantidad'] ?? 0);
                 $dias = (int)($linea['dias'] ?? 0);
+                $jornalesPresupuestadosRaw += $personas * $dias;
+                if (isset($linea['subtotal_fila'])) {
+                    $importeJornalesPresupuestado += (float)$linea['subtotal_fila'];
+                } else {
+                    $importeJornalesCompleto = false;
+                }
                 $jornales[] = [
                     'jornal' => trim((string)($linea['nombre_jornal'] ?? '')),
                     'tarea_nro' => (int)($linea['tarea_nro'] ?? 0) > 0 ? (int)$linea['tarea_nro'] : null,
@@ -466,6 +544,28 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
             }
         }
 
+        // Jornales utilizados (ETAPA 3): solo lectura y fail-soft; un fallo aqui no afecta al resto del Panel.
+        if ($idPresupuesto > 0) {
+            $jornalesAnalitica = seguimientoJornalesCalcularEnConexion($db, $idPrevisita);
+        } else {
+            $jornalesAnalitica = seguimientoJornalesRespuestaBase('sin_presupuesto', seguimientoJornalesMensajeEstado('sin_presupuesto'));
+        }
+        $jornalesAnalitica['presupuestado'] = $idPresupuesto > 0
+            ? [
+                'jornales' => dashboardSeguimientoRedondearCantidad($jornalesPresupuestadosRaw),
+                'importe' => $importeJornalesCompleto ? round($importeJornalesPresupuestado, 2) : null,
+                'lineas' => count($jornales),
+            ]
+            : null;
+        $jornalesAnalitica['resumen'] = $idPresupuesto > 0
+            ? dashboardSeguimientoResumenJornales(
+                $jornalesPresupuestadosRaw,
+                $jornalesAnalitica['disponible'] ? $jornalesAnalitica['utilizados_exactos'] : null,
+                $jornalesAnalitica['presupuestado']['importe']
+            )
+            : null;
+        unset($jornalesAnalitica['utilizados_exactos']);
+
         return [
             'identificacion' => [
                 'id_previsita' => (int)$previsita['id_previsita'],
@@ -486,6 +586,7 @@ if (!function_exists('obtenerDatosDashboardSeguimientoEnConexion')) {
                 'sin_historial_formal' => $pedidosInfo['sin_historial_formal'],
             ],
             'jornales' => $jornales,
+            'jornales_analitica' => $jornalesAnalitica,
             'autorizaciones' => [
                 'pendientes' => $pendientes,
                 'autorizadas' => $autorizadas,

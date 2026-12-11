@@ -110,6 +110,9 @@ if ($estadoOrdenCompraInicialSeguimiento === 'pendientes_previsita') {
   <link rel="stylesheet" href="../05-plugins/datatables-bs4/css/dataTables.bootstrap4.min.css">
   <link rel="stylesheet" href="../05-plugins/datatables-responsive/css/responsive.bootstrap4.min.css">
   <link rel="stylesheet" href="../05-plugins/datatables-buttons/css/buttons.bootstrap4.min.css">
+  <!-- Select2 (selector de agentes del modal de asignacion) -->
+  <link rel="stylesheet" href="../05-plugins/select2/css/select2.min.css">
+  <link rel="stylesheet" href="../05-plugins/select2-bootstrap4-theme/select2-bootstrap4.min.css">
   <!-- Theme style -->
   <link rel="stylesheet" href="../dist/css/adminlte.min.css">
   <link rel="stylesheet" href="../dist/css/custom.css">
@@ -339,6 +342,7 @@ if ($estadoOrdenCompraInicialSeguimiento === 'pendientes_previsita') {
   <?php include '../01-views/layout/footer_layout.php';?>
   <?php include '../01-views/modals/modal_historial_presupuesto.php'; ?>
   <?php include '../01-views/modals/modal_dashboard_seguimiento.php'; ?>
+  <?php if (perfilPuedeAdministrarAgentesSeguimiento($_SESSION['usuario']['perfil'] ?? null)) { include '../01-views/modals/modal_asignar_obra_seguimiento.php'; } ?>
   <?php include '../01-views/modals/modal_documentos_emitidos_presupuesto.php'; ?>
   <?php include '../01-views/modals/modal_enviar_documento_emitido_presupuesto.php'; ?>
 
@@ -354,6 +358,9 @@ if ($estadoOrdenCompraInicialSeguimiento === 'pendientes_previsita') {
 <script src="../05-plugins/jquery/jquery.min.js"></script>
 <!-- Bootstrap 4 -->
 <script src="../05-plugins/bootstrap/js/bootstrap.bundle.min.js"></script>
+<!-- Select2 -->
+<script src="../05-plugins/select2/js/select2.full.min.js"></script>
+<script src="../05-plugins/select2/js/i18n/es.js"></script>
 <!-- DataTables  & Plugins -->
 <script src="../05-plugins/datatables/jquery.dataTables.min.js"></script>
 <script src="../05-plugins/datatables-bs4/js/dataTables.bootstrap4.min.js"></script>

@@ -8,6 +8,8 @@ include_once '../04-modelo/presupuestosModel.php'; //conecta a la base de datos
 include_once '../04-modelo/presupuestoIntervencionesModel.php';
 include_once '../04-modelo/presupuestoComercialLockModel.php';
 include_once '../04-modelo/ordenCompraWorkflowModel.php';
+include_once '../04-modelo/seguimientoAgentesModel.php';
+include_once '../04-modelo/seguimientoObraModel.php';
 include_once '../04-modelo/pedidoMaterialesAutorizacionesModel.php';
 //////// function poblarDatableAll(columnas de la base, php o ajax, filtro){  
 
@@ -386,6 +388,8 @@ function poblarDatableAll($tds, $via, $filtro, $perfil, $deleteIcon, $rangoTiemp
 
    $origenFechaRango = $esBandejaOrdenCompraAdministrativa ? 'previsita_oc' : 'previsita';
    $all_registros = modGetAllRegistros($filtro, $rangoTiempo, $busqueda, $origenFechaRango);
+   // Indicador de obra: una lectura agrupada para el listado.
+   $indicadoresObra = perfilPuedeAdministrarAgentesSeguimiento($perfil) ? seguimientoObraIndicadores() : [];
 
    // Filtro "Aut. pend.": seguimientos con autorizacion de Pedido de materiales pendiente.
    // Solo lo aplican los perfiles que ven la alerta en el panel (consulta; no otorga permiso de autorizar).
@@ -788,6 +792,20 @@ function poblarDatableAll($tds, $via, $filtro, $perfil, $deleteIcon, $rangoTiemp
 							data-id="'.$value_all_registros['id_previsita'].'"
 							data-toggle="tooltip"
 							title="Dashboard de seguimiento"></i>';
+			}
+
+			// Con OC cargada se puede asignar. Sin ella, solo se muestra la vinculacion existente.
+			if (perfilPuedeAdministrarAgentesSeguimiento($perfil)) {
+				$ocCargadaFila = ($estadoOrdenCompraCalculado['estado'] ?? '') === 'cargada';
+				$tieneObra = isset($indicadoresObra[(int)$value_all_registros['id_previsita']]);
+
+				if ($ocCargadaFila || $tieneObra) {
+					$filas .= '<i class="v-icon-accion '.($tieneObra ? 'text-success' : 'text-warning').' p-1 fa-solid fa-location-dot"
+								data-accion="asignar_obra"
+								data-id="'.$value_all_registros['id_previsita'].'"
+								data-toggle="tooltip"
+								title="Asignaci&oacute;n de obra"></i>';
+				}
 			}
 
 			if (in_array($perfil, $deleteIcon)){ 				
