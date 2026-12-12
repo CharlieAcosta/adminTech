@@ -2966,7 +2966,8 @@ $(document).ready(function() {
       }
 
       #${PRINT_ROOT_ID} .print-page-task,
-      #${PRINT_ROOT_ID} .print-page-total {
+      #${PRINT_ROOT_ID} .print-page-total,
+      #${PRINT_ROOT_ID} .print-page-conditions {
         width: ${A4_WIDTH_PX}px !important;
         min-height: ${A4_HEIGHT_PX}px !important;
         padding: 0 !important;
@@ -3181,7 +3182,7 @@ $(document).ready(function() {
     await esperarImagenesRender($printRoot);
 
     const seccionesLogicas = Array.from(
-      $printRoot[0].querySelectorAll('.print-page-task, .print-page-total')
+      $printRoot[0].querySelectorAll('.print-page-task, .print-page-total, .print-page-conditions')
     );
 
     if (!seccionesLogicas.length) {
@@ -3324,9 +3325,6 @@ $(document).ready(function() {
           bottom: Math.max(0, (rect.bottom - rectSeccion.top) * escalaY)
         };
       };
-      const atomicos = Array.from(seccion.querySelectorAll('[data-pdf-atomic]'))
-        .map(medirElemento)
-        .filter((rango) => rango.bottom > rango.top);
       const rangosTexto = [];
       const walkerTexto = seccion.ownerDocument.createTreeWalker(
         seccion,
@@ -3396,6 +3394,19 @@ $(document).ready(function() {
 
         lineasTexto.push({ ...rango });
       });
+      const atomicos = Array.from(seccion.querySelectorAll('[data-pdf-atomic]'))
+        .map((elemento) => {
+          const rango = medirElemento(elemento);
+          if (elemento.dataset.pdfAtomic === 'titulo-condicion') {
+            const primeraLinea = lineasTexto.findIndex((linea) => linea.top >= rango.bottom);
+            if (primeraLinea !== -1) {
+              // Reservar dos líneas después del título y permitir que el resto continúe.
+              rango.bottom = (lineasTexto[primeraLinea + 1] || lineasTexto[primeraLinea]).bottom;
+            }
+          }
+          return rango;
+        })
+        .filter((rango) => rango.bottom > rango.top);
       const imagenes = Array.from(seccion.querySelectorAll('[data-pdf-images]'))
         .map((contenedor) => {
           const inicio = contenedor.querySelector('.imagenes-inicio');
@@ -4597,41 +4608,72 @@ const atributoResumenCierre = subtotalesTareasResumen.length
   : '';
 
 const condicionesPresupuestoHtml = `
-    <div class="condiciones-presupuesto">
-      <div class="condiciones-titulo">Condiciones Generales</div>
+  <section class="print-page-conditions page-break-before condiciones-presupuesto">
+    <header class="condiciones-encabezado">
+      <h2>CONDICIONES GENERALES DEL PRESUPUESTO</h2>
+      <p class="condiciones-empresa">ECOTECHOS S.R.L.</p>
+      <p><strong>Forma de pago:</strong> 40% anticipo, certificaciones por avance de obra</p>
+    </header>
 
-      <p><strong>Forma de pago:</strong><br>
-      Anticipo 30%<br>
-      Saldo al finalizar las tareas 70%</p>
+    <h3 data-pdf-atomic="titulo-condicion">1. Aceptación y condiciones esenciales</h3>
+    <p><strong>Aceptación.</strong> El pago del anticipo, la emisión de una orden de compra o de inicio, o el permitir el ingreso a obra importan la aceptación íntegra de estas Condiciones Generales, que forman parte inseparable del presupuesto.</p>
+    <p><strong>Condiciones esenciales.</strong> Las partes declaran que las cláusulas de precio y redeterminación (3), seguros y garantías no incluidos (4), forma de pago, mora e intereses (5), suspensión de trabajos (6) y resolución (7) son condiciones esenciales, sin las cuales Ecotechos S.R.L. no habría cotizado ni contratado. Cualquier modificación requiere aceptación expresa y por escrito de Ecotechos S.R.L. Las condiciones de compra, órdenes o pliegos del cliente que se opongan a estas Condiciones no tendrán efecto salvo aceptación expresa de Ecotechos S.R.L.</p>
+    <p><strong>Vigencia de la cotización.</strong> El presupuesto tiene una validez de 7 días corridos desde su emisión. Si los trabajos no se inician dentro de los 30 días de aceptado por causa ajena a Ecotechos S.R.L., el precio se redeterminará conforme a la cláusula 3.</p>
 
-      <p><strong>No se incluye:</strong></p>
-      <ul class="condiciones-lista">
-        <li>IVA.</li>
-        <li>Seguros especiales.</li>
-        <li>Certificado de disposición final del material.</li>
-      </ul>
+    <h3 data-pdf-atomic="titulo-condicion">2. Alcance del presupuesto</h3>
+    <p>El presupuesto se realizó sobre la base de un examen in situ y comprende únicamente los trabajos cotizados. No incluye tareas o materiales adicionales que surjan durante la ejecución y que no pudieran advertirse sin desmonte o ejecución previa; esos trabajos se presupuestarán y facturarán en forma complementaria.</p>
+    <p><strong>Adicionales.</strong> Los adicionales solicitados por el cliente por correo electrónico o mensajería se tienen por aceptados con esa solicitud y se facturan a los precios vigentes a la fecha de su ejecución.</p>
 
-      <p><strong>Se incluye:</strong></p>
-      <ul class="condiciones-lista">
-        <li>Programa de seguridad para las tareas detalladas.</li>
-        <li>Todos los requisitos de seg. e higiene (EPP, capacitaciones, ATS).</li>
-        <li>Retiro de obra de materiales sobrantes.</li>
-      </ul>
+    <h3 data-pdf-atomic="titulo-condicion">3. Precio y redeterminación</h3>
+    <p>El precio se fija a valores de costo del mes de emisión del presupuesto (mes base). Dado que la obra se ejecuta y paga en el tiempo, el precio de los trabajos pendientes se redeterminará en cada certificación según la variación del costo de la construcción, medida por el Índice del Costo de la Construcción de la Cámara Argentina de la Construcción (CAC), entre el mes base (o el de la última redeterminación) y el mes anterior al de la certificación. La redeterminación procederá cuando la variación acumulada supere el tres por ciento (3%).</p>
+    <p>El precio redeterminado se aplica solo a los trabajos ejecutados en el período certificado, a los pendientes y a los adicionales. No se aplica a importes ya certificados y vencidos, que se rigen por la cláusula 5. El anticipo congela el precio de la porción de obra que cubre. Si el índice CAC dejara de publicarse, se aplicará el Índice del Costo de la Construcción del INDEC.</p>
 
-      <p><strong>Alcance del presupuesto:</strong> El presente presupuesto se ha efectuado en base a un examen in situ. El mismo se extiende por los trabajos cotizados y no es comprensivo de tareas o materiales adicionales que surjan en el hecho y ocasión de la ejecución de los trabajos y que no pudieran advertirse sin desmonte o ejecución previa. Dichos trabajos o materiales serán presupuestados y facturados en forma complementaria.</p>
+    <h3 data-pdf-atomic="titulo-condicion">4. Seguros y garantías no incluidos</h3>
+    <p><strong>No se incluye:</strong></p>
+    <ul class="condiciones-lista">
+      <li>IVA.</li>
+      <li>Seguros o pólizas especiales.</li>
+      <li>Certificado de disposición final del material.</li>
+    </ul>
+    <p><strong>Se incluye:</strong></p>
+    <ul class="condiciones-lista">
+      <li>Programa de seguridad para las tareas detalladas.</li>
+      <li>Requisitos de seguridad e higiene (EPP, capacitaciones, ATS).</li>
+      <li>Retiro de obra de materiales sobrantes.</li>
+    </ul>
+    <p>El precio no incluye pólizas de seguro ni garantías de ninguna clase, salvo las coberturas obligatorias de ART y seguro de vida del personal propio. Si el cliente solicita o exige cualquier otra cobertura, su costo será a su exclusivo cargo y se facturará como adicional, por fuera del monto presupuestado. Ello comprende, entre otras, la caución por anticipo, la caución por fondo de reparo, la caución de cumplimiento de contrato, la responsabilidad civil, los seguros técnicos o de obra y los endosos o cláusulas de no repetición a favor de terceros. El adicional incluye prima, impuestos, sellados, gastos de emisión y renovaciones.</p>
+    <p><strong>Caución por anticipo.</strong> Si se acuerda, Ecotechos S.R.L. constituirá una póliza de caución a favor del cliente por el monto del anticipo, a costo del cliente. Será reintegrada dentro de los 30 días de cumplido el anticipo con certificaciones de avance por un importe igual o mayor.</p>
+    <p><strong>Caución por fondo de reparo.</strong> Si se acuerda, el fondo de reparo del 5% del monto contratado podrá sustituirse por una póliza de caución, a costo del cliente. Será reintegrada dentro de los 30 días de entregada la última certificación de avance.</p>
+    <p><strong>Devolución de pólizas.</strong> Si el cliente no reintegra una póliza en los plazos indicados, se hará cargo del costo de las renovaciones o prórrogas devengadas desde ese vencimiento hasta su devolución efectiva.</p>
+    <p><strong>Seguros del personal.</strong> Ecotechos S.R.L. cuenta con las coberturas de ART y seguro de vida que exigen la Ley 24.557 y los Decretos 911/96 y 231/96, de modo que el cliente queda libre de reclamos por accidentes de su personal. Posee además un departamento de Seguridad e Higiene que controla los elementos de seguridad y capacita al personal. Estas son las únicas coberturas incluidas en el precio.</p>
 
-      <p><strong>Comunicaciones:</strong> Toda comunicación entre las partes se efectuará por medios electrónicos. A tales efectos, constituyen domicilios en el email info@ecotechos.com.ar. La misma tendrá plenos efectos a los fines de la conformación de la voluntad contractual y los alcances del contrato.</p>
+    <h3 data-pdf-atomic="titulo-condicion">5. Certificaciones, pagos, mora e intereses</h3>
+    <p><strong>Certificaciones.</strong> Ecotechos S.R.L. emitirá certificaciones de avance que se remitirán al domicilio electrónico constituido. El certificado no observado dentro de los 10 días de recibido se tiene por aprobado y su importe queda reconocido como deuda líquida y exigible. Las observaciones no suspenden los plazos de pago de la parte no observada.</p>
+    <p><strong>Pagos.</strong> Los pagos deben efectuarse dentro de los 7 días corridos de emitida la factura, salvo pacto particular por escrito.</p>
+    <p><strong>Mora e intereses.</strong> La mora se produce de pleno derecho por el solo vencimiento del plazo, sin necesidad de interpelación. Desde entonces el saldo devengará un interés compensatorio equivalente a la tasa activa del Banco de la Nación Argentina para operaciones de descubierto en cuenta corriente, más un interés punitorio de igual tasa, hasta el efectivo pago.</p>
+    <p><strong>Documentación.</strong> Ecotechos S.R.L. podrá requerir la firma de pagarés por el anticipo o por el saldo, como garantía de pago.</p>
 
-      <p><strong>Pólizas:</strong> En caso de que el cliente así lo solicitara y a fin de afianzar el cumplimiento de las obligaciones, se constituirán póliza por adelanto, póliza por fondo de reparo y póliza de responsabilidad civil. En caso de no reintegrarse la póliza en los plazos convenidos, quedará a cargo del cliente el pago del premio de la misma, el que podrá ser facturado como adicional.</p>
+    <h3 data-pdf-atomic="titulo-condicion">6. Suspensión de trabajos</h3>
+    <p>Ante la falta de pago de una factura o certificado por más de 10 días desde su vencimiento, Ecotechos S.R.L. podrá suspender los trabajos, sin responsabilidad alguna, previa comunicación electrónica. Los plazos de obra se prorrogarán por el tiempo de la suspensión. Los costos de desmovilización y removilización, y el alquiler de equipos y andamios inmovilizados, serán a cargo del cliente.</p>
+    <p>Las demoras por falta de acceso a la obra, permisos, definiciones técnicas o trabajos de terceros a cargo del cliente prorrogan los plazos y se facturan como días de equipo y personal improductivo.</p>
 
-      <p><strong>Caución adelanto:</strong> Si así correspondiere, sobre el monto de adelanto se constituirá una póliza de caución a favor del cliente. La misma será reintegrada dentro de los 30 días de haberse cumplimentado con la certificación de avances por un importe igual o mayor al del anticipo.</p>
+    <h3 data-pdf-atomic="titulo-condicion">7. Resolución y desistimiento</h3>
+    <p><strong>Resolución.</strong> La falta de pago de dos certificados consecutivos, o de uno con más de 30 días de atraso, facultará a Ecotechos S.R.L. a resolver el contrato mediante comunicación fehaciente. En tal caso tendrá derecho al cobro de los trabajos ejecutados, de los materiales acopiados o encargados y de los daños y perjuicios.</p>
+    <p><strong>Desistimiento del cliente.</strong> Si el cliente desiste de los trabajos, abonará lo ejecutado, los materiales adquiridos o encargados y, en concepto de utilidad no percibida, el 10% del saldo del presupuesto.</p>
 
-      <p><strong>Caución sobre fondo de reparo:</strong> Sobre el 5% del monto contratado se constituirá una póliza de caución. La misma será reintegrada dentro de los 30 días de haberse cumplimentado con la entrega de la última certificación de avance, en igual plazo.</p>
+    <h3 data-pdf-atomic="titulo-condicion">8. Materiales</h3>
+    <p>Los materiales acopiados en obra son propiedad de Ecotechos S.R.L. hasta su pago total. Los materiales especiales o fabricados a medida se facturan al ser encargados y no admiten devolución.</p>
 
-      <p><strong>Certificaciones y pagos:</strong> En caso de que corresponda, el proveedor / constructor emitirá las certificaciones de avance, que serán remitidas al domicilio electrónico constituido en el presente, quedando aprobadas a los 10 días de su recepción y en condiciones de facturación. Las observaciones no suspenderán los plazos. Los pagos deberán efectuarse dentro de los 7 días corridos de la emisión de la factura como plazo general, salvo concesión en particular. La mora será de pleno derecho sin necesidad de interpelación y se aplicará ajuste por Índice CAC sobre dichos valores.</p>
+    <h3 data-pdf-atomic="titulo-condicion">9. Garantía y responsabilidad</h3>
+    <p>Los trabajos tienen una garantía de 12 meses desde la recepción, limitada a la reparación de los defectos de ejecución. No cubre el mal uso, la falta de mantenimiento ni las intervenciones de terceros. La recepción se presume con el uso de la obra o la falta de observaciones dentro de los 10 días de comunicada su finalización. La responsabilidad total de Ecotechos S.R.L. se limita al monto del contrato y excluye el lucro cesante del cliente, salvo dolo o culpa grave.</p>
 
-      <p><strong>Seguros:</strong> ECOTECHOS SRL cuenta con las coberturas de seguros (ART y vida) que las normas vigentes marcan según lo dispuesto en la Ley 24557 y los decretos reglamentarios 911/96 y 231/96, dejando al cliente libre de reclamos por accidentes personales. Cabe destacar que nuestra empresa posee un departamento de Seguridad e Higiene que inspecciona los elementos de seguridad de nuestro personal, además de capacitarlo permanentemente con respecto a las normas de trabajo seguro.</p>
-    </div>
+    <h3 data-pdf-atomic="titulo-condicion">10. Contratación entre empresas</h3>
+    <p>El cliente declara que contrata los trabajos para integrarlos a su actividad empresaria, comercial o profesional, o a inmuebles afectados a ella, y no como destinatario final; la relación no constituye una relación de consumo en los términos de la Ley 24.240. Si por cualquier causa se considerara relación de consumo, las cláusulas se interpretarán con los alcances que esa ley permita, y la invalidez de alguna no afectará la validez de las restantes.</p>
+
+    <h3 data-pdf-atomic="titulo-condicion">11. Comunicaciones y jurisdicción</h3>
+    <p>Toda comunicación entre las partes se efectuará por medios electrónicos. Ecotechos S.R.L. constituye domicilio electrónico en info@ecotechos.com.ar, y el cliente en el correo desde el que solicitó o aceptó el presupuesto; ambos tendrán plenos efectos para la formación de la voluntad contractual, las notificaciones y los alcances del contrato.</p>
+    <p>Para cualquier controversia, las partes se someten a los tribunales ordinarios de La Capital Federal, con renuncia a cualquier otro fuero o jurisdicción.</p>
+  </section>
 `;
 
 const htmlPaginaTotal = `
@@ -4678,8 +4720,6 @@ const htmlPaginaTotal = `
         <div class="valor">TOTAL: ${esc(totalTxt)}</div>
       </div>
     </div>
-
-    ${condicionesPresupuestoHtml}
   </section>
 `;
 
@@ -4890,27 +4930,42 @@ const htmlPrimeraSeccionTarea = cantidadTareasIncluidasPdf
   .total .valor { font-size: 16px; font-weight: 800; padding: 8px 12px; border: 2px solid #111; border-radius: 10px; }
 
   .condiciones-presupuesto {
-    padding-top: 14px;
-    border-top: 1px solid #ddd;
-    font-size: 9px;
-    line-height: 1.32;
+    font-size: 12px;
+    line-height: 1.48;
     color:#333;
+    overflow-wrap: anywhere;
   }
-  .condiciones-titulo {
-    margin-bottom: 6px;
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: .04em;
+  .condiciones-encabezado {
+    padding-bottom: 6px;
+    border-bottom: 1px solid #ddd;
+  }
+  .condiciones-encabezado h2 {
+    margin: 0 0 3px;
+    font-size: 17px;
+    line-height: 1.25;
     color:#222;
   }
+  .condiciones-presupuesto .condiciones-empresa {
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .condiciones-presupuesto h3 {
+    margin: 12px 0 4px;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.35;
+    text-transform: none;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
   .condiciones-presupuesto p {
-    margin: 0 0 6px;
-    text-align: justify;
+    margin: 0 0 7px;
+    text-align: left;
   }
   .condiciones-lista {
-    margin: 0 0 6px 0;
-    padding-left: 14px;
+    margin: 0 0 7px;
+    padding-left: 20px;
+    list-style: disc outside;
   }
   .condiciones-lista li {
     margin-bottom: 1px;
@@ -4919,7 +4974,7 @@ const htmlPrimeraSeccionTarea = cantidadTareasIncluidasPdf
   @media print {
     body { margin: 0; }
   
-    html, body, .page, .print-page-task, .print-page-total {
+    html, body, .page, .print-page-task, .print-page-total, .print-page-conditions {
       width: 100% !important;
       max-width: 100% !important;
       overflow-x: hidden !important;
@@ -4949,6 +5004,7 @@ const htmlPrimeraSeccionTarea = cantidadTareasIncluidasPdf
   ${htmlPrimeraSeccionTarea}
   ${htmlPaginasTareas}
   ${htmlPaginaTotal}
+  ${condicionesPresupuestoHtml}
 </div>
         </body>
 </html>`;
