@@ -13,6 +13,8 @@ require_once $BASE . '/../04-modelo/presupuestoComercialLockModel.php';
 require_once $BASE . '/../04-modelo/previsitaWorkflowModel.php';
 require_once $BASE . '/../04-modelo/ordenCompraWorkflowModel.php';
 require_once $BASE . '/../04-modelo/seguimientoDashboardModel.php';
+require_once $BASE . '/../04-modelo/seguimientoAgentesModel.php';
+require_once $BASE . '/../04-modelo/seguimientoObraModel.php';
 
 if (session_status() !== PHP_SESSION_ACTIVE) {
     session_start();
@@ -115,6 +117,35 @@ if (!function_exists('responderJsonPresupuesto')) {
         http_response_code($status);
         echo json_encode($payload, JSON_UNESCAPED_UNICODE);
         exit;
+    }
+}
+if (!function_exists('validarSolicitudAgentesSeguimiento')) {
+    // Validador compartido conservado para administrar la obra del Seguimiento. Responde y corta si algo falla;
+    // devuelve [id_previsita, actor] (los permisos nunca se toman de lo enviado por JavaScript).
+    function validarSolicitudAgentesSeguimiento(): array
+    {
+        $idUsuario = (int)($_SESSION['usuario']['id_usuario'] ?? 0);
+        $perfil = obtenerPerfilUsuarioSolicitudPresupuesto();
+        if ($idUsuario <= 0 || $perfil === '') {
+            responderJsonPresupuesto(['ok' => false, 'msg' => 'No hay sesion de usuario activa.'], 401);
+        }
+        if (!perfilPuedeAdministrarAgentesSeguimiento($perfil)) {
+            responderJsonPresupuesto(['ok' => false, 'msg' => 'El perfil no tiene permiso para administrar agentes del seguimiento.'], 403);
+        }
+
+        $idPrevisita = leerEnteroPositivoSolicitudPresupuesto('id_previsita');
+        if ($idPrevisita === null) {
+            responderJsonPresupuesto(['ok' => false, 'msg' => 'Seguimiento invalido.'], 422);
+        }
+
+        return [
+            $idPrevisita,
+            [
+                'id_usuario' => $idUsuario,
+                'email' => (string)($_SESSION['usuario']['email'] ?? ''),
+                'perfil' => $perfil,
+            ],
+        ];
     }
 }
 if (!function_exists('metadatosPublicosDocumentoAprobadoPresupuesto')) {
@@ -828,6 +859,63 @@ try {
                 }
 
                 responderJsonPresupuesto(['ok' => true, 'data' => $datosDashboard]);
+
+            case 'seguimientoAgentesObtener':
+            case 'seguimientoAgentesAsignar':
+            case 'seguimientoAgentesQuitar':
+                responderJsonPresupuesto(['ok' => false, 'msg' => 'La asignacion manual de agentes fue retirada.'], 410);
+
+            case 'seguimientoObraObtener':
+            case 'seguimientoObraAsignar':
+            case 'seguimientoObraQuitar':
+            case 'seguimientoObraActualizarFecha':
+                // Asignacion de UNA obra a un Seguimiento (persistencia inmediata).
+                // La sesion, el perfil y el identificador se validan antes de llamar al modelo.
+                // seguimientoObraActualizarFecha: fecha de finalizacion opcional de la obra vinculada (vacia = borrar).
+                [$idPrevisitaObra, $actorObra] = validarSolicitudAgentesSeguimiento();
+
+                $idObraSolicitud = null;
+                if ($funcion !== 'seguimientoObraObtener' && $funcion !== 'seguimientoObraActualizarFecha') {
+                    $idObraSolicitud = leerEnteroPositivoSolicitudPresupuesto('id_obra');
+                    if ($idObraSolicitud === null) {
+                        responderJsonPresupuesto(['ok' => false, 'msg' => 'Obra invalida.'], 422);
+                    }
+                }
+
+                // El borrado de la fecha es explicito (parametro presente y vacio). Sin el parametro no se hace nada.
+                if ($funcion === 'seguimientoObraActualizarFecha' && !array_key_exists('fecha_finalizacion', $_POST)) {
+                    responderJsonPresupuesto(['ok' => false, 'msg' => 'Falta el parametro fecha_finalizacion.'], 422);
+                }
+
+                try {
+                    if ($funcion === 'seguimientoObraAsignar') {
+                        $resultadoObra = seguimientoObraAsignar($idPrevisitaObra, $idObraSolicitud, $actorObra);
+                    } elseif ($funcion === 'seguimientoObraQuitar') {
+                        $resultadoObra = seguimientoObraQuitar($idPrevisitaObra, $idObraSolicitud, $actorObra);
+                    } elseif ($funcion === 'seguimientoObraActualizarFecha') {
+                        // Cadena vacia = borrar la fecha; cualquier otro valor debe ser una fecha valida (lo valida el modelo).
+                        $resultadoObra = seguimientoObraActualizarFechaFinalizacion(
+                            $idPrevisitaObra,
+                            $_POST['fecha_finalizacion'],
+                            $actorObra
+                        );
+                    } else {
+                        $resultadoObra = seguimientoObraObtener($idPrevisitaObra);
+                    }
+                } catch (Throwable $eObra) {
+                    error_log($funcion . ': ' . $eObra->getMessage());
+                    responderJsonPresupuesto(['ok' => false, 'msg' => 'No se pudo completar la operacion con la obra.'], 500);
+                }
+
+                if (empty($resultadoObra['ok'])) {
+                    responderJsonPresupuesto(['ok' => false, 'msg' => (string)$resultadoObra['msg']], (int)$resultadoObra['status']);
+                }
+
+                responderJsonPresupuesto([
+                    'ok' => true,
+                    'msg' => (string)$resultadoObra['msg'],
+                    'data' => $resultadoObra['data'],
+                ]);
 
             default:
                 throw new RuntimeException('Funcion no soportada: ' . $funcion);

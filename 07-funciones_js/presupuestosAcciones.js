@@ -570,6 +570,7 @@ function resetearModalEnviarDocumentoEmitido() {
 }
 
 var dashboardSeguimientoXhr = null;
+var dashboardSeguimientoSolicitud = 0;
 
 function formatearNumeroDashboardSeguimiento(valor, decimalesMax, decimalesMin) {
     const numero = Number(valor);
@@ -650,6 +651,7 @@ function construirBadgeEstadoMaterialDashboardSeguimiento(estado) {
 function resetearModalDashboardSeguimiento() {
     const $modal = $('#modalDashboardSeguimiento');
 
+    dashboardSeguimientoSolicitud++;
     if (dashboardSeguimientoXhr) {
         dashboardSeguimientoXhr.abort();
         dashboardSeguimientoXhr = null;
@@ -658,15 +660,16 @@ function resetearModalDashboardSeguimiento() {
     $modal.removeData('id');
     $('#modalDashboardSeguimientoContexto [data-dashboard-field="id_previsita"]').text('-');
 
-    // Solo se limpian los DATOS REALES; los bloques DEMO conservan su contenido.
     ['cliente', 'cuit', 'presupuesto'].forEach(function (campo) {
         $modal.find(`[data-dashboard-field="${campo}"]`).text('-');
     });
     ['inicio', 'dias_transcurridos', 'monto_presupuestado'].forEach(function (kpi) {
         $modal.find(`[data-dashboard-kpi="${kpi}"]`).text('-');
     });
+    renderizarCircuitoDashboardSeguimiento({}, '-');
     $('#dashboardSeguimientoMaterialesBody').html('<tr><td colspan="10" class="text-center text-muted">Cargando datos...</td></tr>');
     $('#dashboardSeguimientoJornalesBody').html('<tr><td colspan="5" class="text-center text-muted">Cargando datos...</td></tr>');
+    resetearJornalesAnaliticaDashboardSeguimiento('Cargando datos...');
     $('#dashboardSeguimientoAutorizacionesBody').html('<span class="text-muted">Cargando datos...</span>');
     $modal.find('.dashboard-seguimiento-nota').remove();
 
@@ -736,23 +739,240 @@ function renderizarMaterialesDashboardSeguimiento(materiales, meta, moneda) {
     }).join(''));
 }
 
-function renderizarJornalesDashboardSeguimiento(jornales, moneda) {
-    const $body = $('#dashboardSeguimientoJornalesBody');
+// Etiquetas de estado del calculo de jornales utilizados (el servidor envia solo el codigo).
+const DASHBOARD_JORNALES_AVISOS = {
+    migracion_pendiente: 'Cálculo no disponible: falta ejecutar la migración de la fecha de finalización.',
+    sin_presupuesto: 'Cálculo no disponible: el seguimiento no tiene presupuesto vigente.',
+    sin_obra: 'Cálculo no disponible: el seguimiento no tiene una obra asignada.',
+    sin_oc: 'Cálculo no disponible: el seguimiento no tiene una Orden de compra histórica que defina su inicio.',
+    periodo_invalido: 'Cálculo no disponible: el período es inválido (la fecha de finalización es anterior al inicio).',
+    obra_taller: 'Cálculo no disponible: la obra asignada es el taller, que no se computa como obra efectiva.',
+    taller_no_configurado: 'Cálculo no disponible: no se pudo identificar la obra del taller en este entorno.',
+    sin_registros: 'No se encontraron fichajes en la obra durante el período. El consumo no se puede determinar con los registros disponibles.',
+    sin_jornales: 'Hay fichajes en la obra, pero no hay jornales imputables con las novedades del período.',
+    error: 'No se pudieron calcular los jornales utilizados.'
+};
 
-    if (!Array.isArray(jornales) || !jornales.length) {
-        $body.html('<tr><td colspan="5" class="text-center text-muted">Sin jornales presupuestados</td></tr>');
+const DASHBOARD_JORNALES_MOTIVOS = {
+    conflicto_novedades: 'Novedades contradictorias el mismo día',
+    multiplicador_inconsistente: 'Novedad sin multiplicador válido',
+    fichajes_incompletos: 'Fichajes incompletos',
+    fichajes_invalidos: 'Fichajes inválidos',
+    superposicion: 'Fichajes superpuestos entre obras',
+    jornada_nocturna_no_resoluble: 'Jornada nocturna no resoluble',
+    conflicto_entre_seguimientos: 'Misma obra, agente y fecha en otro seguimiento'
+};
+
+function formatearFechaIsoDashboardSeguimiento(iso) {
+    const partes = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    return partes ? `${partes[3]}/${partes[2]}/${partes[1]}` : '';
+}
+
+function mostrarAvisoResumenJornalesDashboardSeguimiento(mensaje) {
+    const $resumen = $('#dashboardSeguimientoJornalesResumen');
+    $resumen.find('[data-jornales-resumen-aviso]').text(mensaje).removeClass('d-none');
+    $resumen.find('[data-jornales-resumen-kpis]').addClass('d-none');
+    $resumen.find('[data-jornal-kpi]').attr('data-tono', 'gris').find('dd').text('');
+    $resumen.find('[data-jornal-kpi="estado"] i')
+        .removeClass('fa-check-circle fa-exclamation-circle').addClass('fa-info-circle');
+}
+
+function resetearJornalesAnaliticaDashboardSeguimiento(mensajeResumen) {
+    $('#dashboardSeguimientoJornalesPeriodo, #dashboardSeguimientoJornalesAviso, #dashboardSeguimientoJornalesValorNota, #dashboardSeguimientoJornalesPendientes, #dashboardSeguimientoJornalesNota')
+        .addClass('d-none')
+        .text('');
+    mostrarAvisoResumenJornalesDashboardSeguimiento(mensajeResumen);
+    $('#dashboardSeguimientoJornalesAgentesWrap').addClass('d-none');
+    $('#dashboardSeguimientoJornalesAgentesBody').empty();
+}
+
+function renderizarResumenJornalesDashboardSeguimiento(analitica, moneda) {
+    const resumen = analitica.resumen || null;
+    const $resumen = $('#dashboardSeguimientoJornalesResumen');
+    const $valorNota = $('#dashboardSeguimientoJornalesValorNota');
+    if (!resumen) {
+        mostrarAvisoResumenJornalesDashboardSeguimiento('Sin presupuesto vigente');
+        $valorNota.addClass('d-none').text('');
         return;
     }
 
-    $body.html(jornales.map(function (fila) {
+    const minimo = resumen.menor_al_minimo || {};
+    const disponible = valor => valor !== null && valor !== undefined;
+    const cantidad = campo => minimo[campo] ? '< 0,0001' : formatearCantidadDashboardSeguimiento(resumen[campo], '');
+    const importe = campo => disponible(resumen[campo]) ? formatearImporteDashboardSeguimiento(resumen[campo], moneda) : 'N/D';
+    const tonoInformativo = (campo, tono) => disponible(resumen[campo]) || minimo[campo] ? tono : 'gris';
+    const tonoPositivo = (campo, tono) => resumen[campo] > 0 || minimo[campo] ? tono : 'gris';
+    const excedido = resumen.estado_consumo === 'excedido';
+    const dentro = resumen.estado_consumo === 'dentro';
+    let porcentaje = 'N/D';
+    let tonoConsumo = 'gris';
+    if (disponible(resumen.utilizados)) {
+        porcentaje = 'N/A';
+        if (disponible(resumen.porcentaje)) {
+            porcentaje = formatearNumeroDashboardSeguimiento(resumen.porcentaje, 1) + '%';
+            // Un porcentaje redondeado a 100% puede tener un excedente informado por el servidor.
+            tonoConsumo = excedido ? 'rojo' : 'gris';
+        }
+    }
+
+    const indicadores = {
+        presupuestados: [cantidad('presupuestados'), tonoInformativo('presupuestados', 'gris-azulado')],
+        utilizados: [cantidad('utilizados'), tonoInformativo('utilizados', 'azul')],
+        saldo: [cantidad('saldo'), tonoPositivo('saldo', 'verde')],
+        excedido: [cantidad('excedido'), tonoPositivo('excedido', 'rojo')],
+        consumo: [porcentaje, tonoConsumo],
+        importe_presupuestado: [importe('importe_presupuestado'), tonoInformativo('importe_presupuestado', 'petroleo')],
+        saldo_importe: [importe('saldo_importe'), tonoPositivo('saldo_importe', 'verde')],
+        excedido_importe: [importe('excedido_importe'), tonoPositivo('excedido_importe', 'rojo-intenso')],
+        estado: [excedido ? 'Excedido' : (dentro ? 'Dentro del presupuesto' : 'No disponible'), excedido ? 'rojo' : 'gris']
+    };
+    Object.entries(indicadores).forEach(function ([campo, [valor, tono]]) {
+        $resumen.find(`[data-jornal-kpi="${campo}"]`).attr('data-tono', tono).find('dd').text(valor);
+    });
+    $resumen.find('[data-jornal-kpi="estado"] i')
+        .removeClass('fa-info-circle fa-check-circle fa-exclamation-circle')
+        .addClass(excedido ? 'fa-exclamation-circle' : (dentro ? 'fa-check-circle' : 'fa-info-circle'));
+    $resumen.find('[data-jornales-resumen-aviso]').text('').addClass('d-none');
+    $resumen.find('[data-jornales-resumen-kpis]').removeClass('d-none');
+
+    // Los importes llegan calculados del servidor: aqui solo se muestran.
+    const sinValor = resumen.valor_promedio_jornal === null || resumen.valor_promedio_jornal === undefined;
+    const valor = sinValor ? 'N/D' : formatearImporteDashboardSeguimiento(resumen.valor_promedio_jornal, moneda);
+    $valorNota
+        .text(`Valor promedio del jornal presupuestado: ${valor}. Los importes de saldo y excedente son estimaciones a valores del presupuesto; no representan costos salariales reales.`)
+        .removeClass('d-none');
+}
+
+function renderizarAgentesJornalesDashboardSeguimiento(analitica) {
+    const $wrap = $('#dashboardSeguimientoJornalesAgentesWrap');
+    const $body = $('#dashboardSeguimientoJornalesAgentesBody');
+    const agentes = Array.isArray(analitica.agentes) ? analitica.agentes : [];
+    if (!analitica.disponible || !agentes.length) {
+        $wrap.addClass('d-none');
+        $body.empty();
+        return;
+    }
+
+    const filas = agentes.map(function (agente) {
+        const pendientes = Number(agente.pendientes_cuantificables && agente.pendientes_cuantificables.jornadas || 0)
+            + Number(agente.jornadas_indeterminadas || 0);
+        const detalle = [`${Number(agente.jornadas_imputadas) || 0} jornada(s) imputada(s)`];
+        if (pendientes > 0) {
+            detalle.push(`${pendientes} pendiente(s)`);
+        }
+
         return `<tr>
+            <td>${escapeHtmlDocumentoEmitido(agente.nombre || '-')}<br><small class="text-muted">${escapeHtmlDocumentoEmitido(detalle.join(' · '))}</small></td>
+            <td class="text-right">${agente.utilizados_menor_al_minimo ? '&lt; 0,0001' : escapeHtmlDocumentoEmitido(formatearNumeroDashboardSeguimiento(agente.utilizados, 4))}</td>
+        </tr>`;
+    });
+    filas.push(`<tr class="font-weight-bold bg-light">
+        <td>Total</td>
+        <td class="text-right">${escapeHtmlDocumentoEmitido(formatearNumeroDashboardSeguimiento(analitica.utilizados, 4))}</td>
+    </tr>`);
+
+    $body.html(filas.join(''));
+    $wrap.removeClass('d-none');
+}
+
+function renderizarPendientesJornalesDashboardSeguimiento(analitica) {
+    const $cont = $('#dashboardSeguimientoJornalesPendientes');
+    const pendientes = Array.isArray(analitica.pendientes) ? analitica.pendientes : [];
+    if (!analitica.disponible || !pendientes.length) {
+        $cont.addClass('d-none').empty();
+        return;
+    }
+
+    const items = pendientes.map(function (p) {
+        const partes = [`${Number(p.jornadas) || 0} jornada(s)`];
+        if (Number(p.jornales_cuantificables) > 0) {
+            partes.push(`${formatearNumeroDashboardSeguimiento(p.jornales_cuantificables, 4)} jornal(es) cuantificable(s)`);
+        }
+        if (Number(p.jornadas_indeterminadas) > 0) {
+            partes.push(`${Number(p.jornadas_indeterminadas)} de valor indeterminado`);
+        }
+        if (p.motivo === 'conflicto_entre_seguimientos' && Array.isArray(p.seguimientos) && p.seguimientos.length) {
+            partes.push(`seguimientos involucrados: ${p.seguimientos.join(', ')}`);
+        }
+
+        return `<li><strong>${escapeHtmlDocumentoEmitido(DASHBOARD_JORNALES_MOTIVOS[p.motivo] || p.motivo)}:</strong> ${escapeHtmlDocumentoEmitido(partes.join(' · '))}</li>`;
+    });
+
+    $cont.html(`<div class="font-weight-bold mb-1"><i class="fas fa-exclamation-triangle mr-1"></i>Pendientes de imputación</div>
+        <ul class="mb-1 pl-3">${items.join('')}</ul>
+        <div class="text-muted">Los jornales pendientes no se descuentan del saldo disponible.</div>`).removeClass('d-none');
+}
+
+function renderizarJornalesDashboardSeguimiento(jornales, moneda, analitica) {
+    const $body = $('#dashboardSeguimientoJornalesBody');
+    const lineas = Array.isArray(jornales) ? jornales : [];
+
+    if (!lineas.length) {
+        $body.html('<tr><td colspan="5" class="text-center text-muted">Sin jornales presupuestados</td></tr>');
+    } else {
+        const filas = lineas.map(function (fila) {
+            return `<tr>
             <td>${construirCeldaNombreDashboardSeguimiento(fila.jornal, fila.tarea_nro)}</td>
             <td class="text-center">${escapeHtmlDocumentoEmitido(formatearNumeroDashboardSeguimiento(fila.personas, 4))}</td>
             <td class="text-center">${escapeHtmlDocumentoEmitido(formatearNumeroDashboardSeguimiento(fila.dias, 0))}</td>
             <td class="text-center">${escapeHtmlDocumentoEmitido(formatearNumeroDashboardSeguimiento(fila.jornales, 4))}</td>
             <td class="text-right">${escapeHtmlDocumentoEmitido(formatearImporteDashboardSeguimiento(fila.importe_presupuestado, moneda))}</td>
         </tr>`;
-    }).join(''));
+        });
+        // Fila total: no se suman Personas ni Días (sin significado funcional); el importe solo si es determinable.
+        const total = analitica && analitica.presupuestado ? analitica.presupuestado : null;
+        if (total) {
+            filas.push(`<tr class="font-weight-bold bg-light">
+            <td>Total</td>
+            <td></td>
+            <td></td>
+            <td class="text-center">${escapeHtmlDocumentoEmitido(formatearNumeroDashboardSeguimiento(total.jornales, 4))}</td>
+            <td class="text-right">${escapeHtmlDocumentoEmitido(formatearImporteDashboardSeguimiento(total.importe, moneda))}</td>
+        </tr>`);
+        }
+        $body.html(filas.join(''));
+    }
+
+    if (!analitica) {
+        return;
+    }
+
+    // Periodo de contabilizacion (solo si el inicio esta determinado).
+    const $periodo = $('#dashboardSeguimientoJornalesPeriodo');
+    const periodo = analitica.periodo || {};
+    if (periodo.inicio) {
+        let texto = `Período de contabilización: ${formatearFechaIsoDashboardSeguimiento(periodo.inicio)} al ${formatearFechaIsoDashboardSeguimiento(periodo.fin)}`;
+        texto += periodo.fin_informada ? ' (período cerrado por fecha de finalización)' : ' (hasta la fecha actual)';
+        if (analitica.obra && analitica.obra.nombre) {
+            texto += ` · Obra: ${analitica.obra.nombre}`;
+        }
+        $periodo.text(texto).removeClass('d-none');
+    } else {
+        $periodo.addClass('d-none').text('');
+    }
+
+    // Estado del calculo: lo no disponible se informa como atencion, nunca como consumo cero.
+    const $aviso = $('#dashboardSeguimientoJornalesAviso');
+    const avisoInformativo = analitica.estado === 'sin_registros' || analitica.estado === 'sin_jornales';
+    if (!analitica.disponible || avisoInformativo) {
+        $aviso.toggleClass('alert-info', avisoInformativo)
+            .toggleClass('alert-warning', !avisoInformativo)
+            .text(DASHBOARD_JORNALES_AVISOS[analitica.estado] || DASHBOARD_JORNALES_AVISOS.error)
+            .removeClass('d-none');
+    } else {
+        $aviso.addClass('d-none').text('');
+    }
+
+    renderizarResumenJornalesDashboardSeguimiento(analitica, moneda);
+    renderizarAgentesJornalesDashboardSeguimiento(analitica);
+    renderizarPendientesJornalesDashboardSeguimiento(analitica);
+
+    const $nota = $('#dashboardSeguimientoJornalesNota');
+    if (analitica.disponible) {
+        $nota.text('Los agentes se identifican automáticamente mediante los fichajes y novedades correspondientes a la obra y al período de contabilización.').removeClass('d-none');
+    } else {
+        $nota.addClass('d-none').text('');
+    }
 }
 
 function renderizarAutorizacionesDashboardSeguimiento(aut) {
@@ -779,6 +999,36 @@ function renderizarAutorizacionesDashboardSeguimiento(aut) {
     $cont.html(partes.join(''));
 }
 
+function renderizarCircuitoDashboardSeguimiento(data, vacio = 'N/D') {
+    const $modal = $('#modalDashboardSeguimiento');
+    const estado = data.identificacion?.estado_actual || {};
+    const materiales = data.kpis?.materiales_solicitados || {};
+    const etapas = data.etapas || {};
+    $modal.find('[data-dashboard-field="estado_actual"]')
+        .text(estado.etiqueta || vacio)
+        .attr('title', [estado.secundario, estado.motivo].filter(Boolean).join(' · '));
+    $modal.find('[data-dashboard-kpi="materiales_solicitados"]')
+        .text(materiales.valor === null || materiales.valor === undefined
+            ? materiales.estado || vacio : `${formatearNumeroDashboardSeguimiento(materiales.valor, 1)}%`)
+        .attr('title', materiales.motivo || '');
+
+    const colores = { 'Finalizada': 'success', 'En curso': 'info', 'Pendiente': 'warning', 'Rechazada': 'danger', 'Cancelada': 'secondary' };
+    $modal.find('#dashboardSeguimientoEtapasBody [data-etapa]').each(function () {
+        const $fila = $(this);
+        const etapa = etapas[$fila.attr('data-etapa')] || {};
+        const estadoEtapa = etapa.estado || vacio;
+        const fin = formatearFechaIsoDashboardSeguimiento(etapa.fin)
+            || (estadoEtapa === 'En curso' && etapa.fin === null ? 'Sin informar' : vacio);
+        $fila.attr('title', etapa.motivo || '');
+        $fila.find('[data-etapa-field="inicio"]').text(formatearFechaIsoDashboardSeguimiento(etapa.inicio) || vacio);
+        $fila.find('[data-etapa-field="fin"]').text(fin);
+        $fila.find('[data-etapa-field="dias"]').text(etapa.dias ?? vacio);
+        $fila.find('[data-etapa-field="estado"]')
+            .removeClass('badge-success badge-info badge-warning badge-danger badge-secondary')
+            .addClass(`badge-${colores[estadoEtapa] || 'secondary'}`).text(estadoEtapa);
+    });
+}
+
 function renderizarDashboardSeguimiento(data) {
     const $modal = $('#modalDashboardSeguimiento');
     const ident = data.identificacion || {};
@@ -802,24 +1052,30 @@ function renderizarDashboardSeguimiento(data) {
             : `${monto.moneda ? monto.moneda + ' ' : ''}${formatearNumeroDashboardSeguimiento(monto.valor, 2)}`
     );
 
+    renderizarCircuitoDashboardSeguimiento(data);
     renderizarMaterialesDashboardSeguimiento(data.materiales, data.materiales_meta, monto.moneda);
-    renderizarJornalesDashboardSeguimiento(data.jornales, monto.moneda);
+    renderizarJornalesDashboardSeguimiento(data.jornales, monto.moneda, data.jornales_analitica);
     renderizarAutorizacionesDashboardSeguimiento(data.autorizaciones);
 }
 
 function mostrarErrorDashboardSeguimiento(mensaje) {
+    renderizarCircuitoDashboardSeguimiento({});
     $('#dashboardSeguimientoEstadoCarga')
         .removeClass('d-none')
         .addClass('text-danger')
         .text(mensaje);
     $('#dashboardSeguimientoMaterialesBody').html('<tr><td colspan="10" class="text-center text-muted">-</td></tr>');
     $('#dashboardSeguimientoJornalesBody').html('<tr><td colspan="5" class="text-center text-muted">-</td></tr>');
+    resetearJornalesAnaliticaDashboardSeguimiento('-');
     $('#dashboardSeguimientoAutorizacionesBody').html('<span class="text-muted">-</span>');
 }
 
 function cargarDashboardSeguimiento(idPrevisita) {
+    const solicitud = ++dashboardSeguimientoSolicitud;
     const $estado = $('#dashboardSeguimientoEstadoCarga');
     $estado.removeClass('d-none text-danger').text('Cargando datos...');
+    const esVigente = () => solicitud === dashboardSeguimientoSolicitud
+        && Number($('#modalDashboardSeguimiento').data('id')) === Number(idPrevisita);
 
     dashboardSeguimientoXhr = $.ajax({
         url: '../03-controller/presupuestos_guardar.php',
@@ -832,7 +1088,7 @@ function cargarDashboardSeguimiento(idPrevisita) {
         },
         success: function (response) {
             // Descarta respuestas de una apertura anterior.
-            if (Number($('#modalDashboardSeguimiento').data('id')) !== Number(idPrevisita)) {
+            if (!esVigente()) {
                 return;
             }
             if (!response || response.ok !== true || !response.data) {
@@ -843,13 +1099,15 @@ function cargarDashboardSeguimiento(idPrevisita) {
             renderizarDashboardSeguimiento(response.data);
         },
         error: function (xhr, estado) {
-            if (estado === 'abort' || Number($('#modalDashboardSeguimiento').data('id')) !== Number(idPrevisita)) {
+            if (estado === 'abort' || !esVigente()) {
                 return;
             }
             mostrarErrorDashboardSeguimiento('No se pudieron cargar los datos reales del Panel.');
         },
         complete: function () {
-            dashboardSeguimientoXhr = null;
+            if (esVigente()) {
+                dashboardSeguimientoXhr = null;
+            }
         }
     });
 }
@@ -870,6 +1128,471 @@ function abrirModalDashboardSeguimientoDesdeListado(idPrevisita) {
 
     cargarDashboardSeguimiento(idPrevisita);
 }
+
+// === Icono de asignacion de obra del listado de Seguimiento ===
+// Verde = hay asignacion persistida (segun la respuesta del servidor); amarillo = sin asignacion y se puede
+// dar de alta (OC cargada). Sin OC cargada y sin asignacion el icono se quita, igual que al renderizar.
+// Actualizacion incremental: mismo patron que actualizarEstadoPresupuestoListado (invalidate('dom') + draw(false)),
+// que conserva pagina, orden y busqueda. Al recargar por filtros el color vuelve a venir de la BD.
+function actualizarIndicadorObraSeguimiento(idPrevisita, hayAsignacion, ocCargada) {
+    const id = Number(idPrevisita);
+    if (!id) {
+        return;
+    }
+
+    const selector = `i[data-accion="asignar_obra"][data-id="${id}"]`;
+    const hayTabla = $.fn.dataTable && $.fn.dataTable.isDataTable('#current_table');
+    const tabla = hayTabla ? $('#current_table').DataTable() : null;
+
+    // Con DataTable se buscan los nodos de TODAS las paginas, no solo la visible.
+    const $icono = (tabla ? tabla.rows().nodes().to$() : $('#current_table tbody tr')).find(selector).first();
+    if (!$icono.length) {
+        return;
+    }
+
+    const $fila = $icono.closest('tr');
+    if (!hayAsignacion && ocCargada === false) {
+        if ($.fn.tooltip) {
+            $icono.tooltip('dispose'); // el tooltip abierto no debe quedar flotando
+        }
+        $icono.remove();
+    } else {
+        $icono.removeClass('text-success text-warning').addClass(hayAsignacion ? 'text-success' : 'text-warning');
+    }
+
+    if (tabla) {
+        tabla.row($fila).invalidate('dom');
+        tabla.draw(false);
+    }
+}
+
+// === Asignacion de UNA obra a un Seguimiento (persistencia inmediata, sin boton Guardar) ===
+var obraSeguimientoXhr = null;
+var obraSeguimientoSolicitud = 0;    // solo la ultima solicitud puede actualizar el modal
+var obraSeguimientoOcupado = false;  // evita solicitudes duplicadas (doble clic, latencia)
+var obraSeguimientoFechaPersistida = ''; // ultimo valor confirmado por el servidor (para no reenviar lo mismo)
+var obraSeguimientoFechaTecleando = false; // se uso el teclado: el valor no es definitivo hasta Enter o salir
+
+function obraSeguimientoIdActual() {
+    return Number($('#modalAsignarObraSeguimiento').data('id')) || 0;
+}
+
+function establecerEstadoObraSeguimiento(mensaje, esError) {
+    const $estado = $('#obraSeguimientoEstadoCarga');
+    $estado.removeClass('text-danger text-muted');
+    if (!mensaje) {
+        $estado.addClass('d-none').text('');
+        return;
+    }
+    $estado.removeClass('d-none').addClass(esError ? 'text-danger' : 'text-muted').text(mensaje);
+}
+
+// Mensaje junto al campo de fecha de finalizacion (confirmacion o error), sin tocar el estado general del modal.
+// El contenedor no se oculta (conserva su alto) para no mover los botones cuando aparece el mensaje.
+function establecerEstadoFechaObraSeguimiento(mensaje, esError) {
+    const $estado = $('#obraSeguimientoFechaEstado');
+    $estado.removeClass('text-danger text-success');
+    if (!mensaje) {
+        $estado.text('');
+        return;
+    }
+    $estado.addClass(esError ? 'text-danger' : 'text-success').text(mensaje);
+}
+
+function inicializarSelectObraSeguimiento() {
+    const $select = $('#obraSeguimientoSelect');
+    if (!$select.length || $select.hasClass('select2-hidden-accessible')) {
+        return;
+    }
+
+    $select.select2({
+        theme: 'bootstrap4',
+        language: 'es',
+        width: '100%',
+        placeholder: 'Buscar obra...',
+        dropdownParent: $('#modalAsignarObraSeguimiento')
+    });
+
+    $select.on('select2:select', function (evento) {
+        asignarObraSeguimiento(Number(evento.params.data.id));
+    });
+}
+
+function resetearModalObraSeguimiento() {
+    if (obraSeguimientoXhr) {
+        obraSeguimientoXhr.abort();
+        obraSeguimientoXhr = null;
+    }
+    obraSeguimientoSolicitud++;
+    obraSeguimientoOcupado = false;
+
+    const $modal = $('#modalAsignarObraSeguimiento');
+    $modal.removeData('id');
+    $modal.find('[data-obra-field="id_previsita"]').text('-');
+    establecerEstadoObraSeguimiento('', false);
+
+    $('#obraSeguimientoSelect').empty().append('<option></option>').val(null).trigger('change').prop('disabled', true);
+    $('#obraSeguimientoBody').empty();
+    $('#obraSeguimientoTablaWrap').addClass('d-none');
+    $('#obraSeguimientoVacio').removeClass('d-none');
+
+    obraSeguimientoFechaPersistida = '';
+    obraSeguimientoFechaTecleando = false;
+    $('#obraSeguimientoFechaWrap').addClass('d-none');
+    $('#obraSeguimientoFechaFin').val('').removeAttr('min max').prop('disabled', true);
+    establecerEstadoFechaObraSeguimiento('', false);
+}
+
+// Fecha de finalizacion: visible solo con obra asignada; el valor mostrado es siempre el persistido por el servidor.
+function renderizarFechaFinalizacionObraSeguimiento(data) {
+    const obra = data.obra || null;
+    const $wrap = $('#obraSeguimientoFechaWrap');
+    const $input = $('#obraSeguimientoFechaFin');
+
+    if (!obra) {
+        obraSeguimientoFechaPersistida = '';
+        $wrap.addClass('d-none');
+        $input.val('').removeAttr('min max').prop('disabled', true);
+        establecerEstadoFechaObraSeguimiento('', false);
+        return;
+    }
+
+    const disponible = data.fecha_finalizacion_disponible === true;
+    obraSeguimientoFechaPersistida = obra.fecha_finalizacion || '';
+
+    $input.val(obraSeguimientoFechaPersistida);
+    // Limites: no anterior al inicio (primera OC historica) ni posterior a hoy. El servidor los revalida.
+    if (data.fecha_inicio) {
+        $input.attr('min', data.fecha_inicio);
+    } else {
+        $input.removeAttr('min');
+    }
+    if (data.fecha_hoy) {
+        $input.attr('max', data.fecha_hoy);
+    } else {
+        $input.removeAttr('max');
+    }
+    // La fecha de finalizacion se administra aun sin OC cargada (cierre de la vinculacion existente).
+    $input.prop('disabled', !disponible || obraSeguimientoOcupado);
+    $wrap.removeClass('d-none');
+
+    if (!disponible) {
+        establecerEstadoFechaObraSeguimiento('Migraci\u00f3n pendiente: todav\u00eda no se puede informar la fecha de finalizaci\u00f3n.', true);
+    } else if (!data.fecha_inicio) {
+        establecerEstadoFechaObraSeguimiento('El seguimiento no tiene una Orden de compra hist\u00f3rica que defina su inicio.', true);
+        $input.prop('disabled', true);
+    } else {
+        establecerEstadoFechaObraSeguimiento('', false);
+    }
+}
+
+function renderizarObraSeguimiento(data) {
+    const obra = data.obra || null;
+    const seleccionables = Array.isArray(data.seleccionables) ? data.seleccionables : [];
+    const editable = data.oc_cargada === true;
+
+    // El color del icono del listado refleja el estado real devuelto por el servidor.
+    actualizarIndicadorObraSeguimiento(data.id_previsita, obra !== null, data.oc_cargada);
+    renderizarFechaFinalizacionObraSeguimiento(data);
+
+    // Selector: solo habilitado sin obra asignada (una unica obra por Seguimiento).
+    const $select = $('#obraSeguimientoSelect');
+    $select.empty().append('<option></option>');
+    seleccionables.forEach(function (item) {
+        $select.append(new Option(item.nombre, item.id_obra, false, false));
+    });
+    $select.val(null).trigger('change').prop('disabled', !editable || obra !== null);
+
+    if (!editable) {
+        establecerEstadoObraSeguimiento(obra
+            ? 'La Orden de compra no est\u00e1 en estado cargada: no se puede asignar otra obra. S\u00ed se puede desvincular la actual o informar la fecha de finalizaci\u00f3n.'
+            : 'La Orden de compra no est\u00e1 en estado cargada: no se puede asignar una obra.', false);
+    }
+
+    const $cuerpo = $('#obraSeguimientoBody');
+    if (!obra) {
+        $cuerpo.empty();
+        $('#obraSeguimientoTablaWrap').addClass('d-none');
+        $('#obraSeguimientoVacio').removeClass('d-none');
+        return;
+    }
+
+    // La obra asignada se conserva aunque cambie en el modulo Obras: se informa su situacion actual.
+    const situacion = obra.eliminada === true ? 'eliminada' : (obra.estado || '');
+    const aviso = obra.disponible === false && situacion
+        ? ` <small class="text-muted">(${escapeHtmlDocumentoEmitido(situacion)})</small>`
+        : '';
+    const accion = `<i class="v-icon-accion text-danger p-1 fas fa-trash-alt"
+              data-accion="quitar_obra_seguimiento"
+              data-id-obra="${escapeHtmlDocumentoEmitido(obra.id_obra)}"
+              data-nombre="${escapeHtmlDocumentoEmitido(obra.nombre)}"
+              title="Quitar obra"></i>`;
+
+    $cuerpo.html(`<tr>
+        <td class="text-center">${escapeHtmlDocumentoEmitido(obra.id_obra)}</td>
+        <td>${escapeHtmlDocumentoEmitido(obra.nombre)}${aviso}</td>
+        <td class="text-center">${accion}</td>
+    </tr>`);
+    $('#obraSeguimientoVacio').addClass('d-none');
+    $('#obraSeguimientoTablaWrap').removeClass('d-none');
+}
+
+// alQuedarObsoleta: solo para escrituras que no deben perderse al cerrar el modal. Esas solicitudes no se
+// abortan y, si la respuesta llega cuando el modal ya cambio, se entrega por ahi en vez de descartarse.
+function solicitarObraSeguimiento(funcion, idPrevisita, idObra, alFinalizar, extra, alQuedarObsoleta) {
+    const token = ++obraSeguimientoSolicitud;
+    const datos = Object.assign({ via: 'ajax', funcion: funcion, id_previsita: idPrevisita }, extra || {});
+    if (idObra) {
+        datos.id_obra = idObra;
+    }
+
+    // Una respuesta de otra apertura/otro Seguimiento (token o id distintos) se descarta.
+    const esVigente = function () {
+        return token === obraSeguimientoSolicitud && obraSeguimientoIdActual() === Number(idPrevisita);
+    };
+
+    const entregar = function (resultado) {
+        if (esVigente()) {
+            alFinalizar(resultado);
+        } else if (alQuedarObsoleta) {
+            alQuedarObsoleta(resultado);
+        }
+    };
+
+    const xhr = $.ajax({
+        url: '../03-controller/presupuestos_guardar.php',
+        type: 'POST',
+        dataType: 'json',
+        data: datos,
+        success: function (response) {
+            if (response && response.ok === true && response.data) {
+                entregar({ ok: true, data: response.data });
+                return;
+            }
+            entregar({ ok: false, msg: (response && response.msg) || 'No se pudo completar la operacion.' });
+        },
+        error: function (respuesta, estado) {
+            if (estado === 'abort') {
+                return;
+            }
+            const msg = respuesta && respuesta.responseJSON && respuesta.responseJSON.msg
+                ? respuesta.responseJSON.msg
+                : 'Error de conexion. Intente nuevamente.';
+            entregar({ ok: false, msg: msg });
+        },
+        complete: function () {
+            if (token === obraSeguimientoSolicitud) {
+                obraSeguimientoXhr = null;
+            }
+        }
+    });
+    if (!alQuedarObsoleta) {
+        obraSeguimientoXhr = xhr;
+    }
+}
+
+function consultarObraSeguimiento(idPrevisita, alRenderizar) {
+    establecerEstadoObraSeguimiento('Cargando obra...', false);
+    $('#obraSeguimientoSelect').prop('disabled', true);
+
+    solicitarObraSeguimiento('seguimientoObraObtener', idPrevisita, 0, function (resultado) {
+        if (!resultado.ok) {
+            establecerEstadoObraSeguimiento(resultado.msg, true);
+            return;
+        }
+        establecerEstadoObraSeguimiento('', false);
+        renderizarObraSeguimiento(resultado.data);
+        if (typeof alRenderizar === 'function') {
+            alRenderizar();
+        }
+    });
+}
+
+// Persistencia automatica de la fecha de finalizacion al terminar de editar (vacia = borrar y volver a hoy).
+// Un cambio hecho con el teclado no es definitivo (el navegador emite "change" con cada digito): se confirma
+// con Enter o al salir del campo. Un cambio sin teclado (calendario nativo) se guarda en el momento.
+function confirmarFechaFinalizacionObraSeguimiento(opciones) {
+    const idPrevisita = obraSeguimientoIdActual();
+    const $input = $('#obraSeguimientoFechaFin');
+    // Ocupado/deshabilitado evita el envio doble (Enter seguido de perder el foco, cierre del modal).
+    if (!idPrevisita || obraSeguimientoOcupado || !$input.length || $input.prop('disabled')) {
+        return;
+    }
+
+    const entrada = $input.get(0);
+    const fecha = String($input.val() || '');
+    // Fecha a medio escribir o inexistente (badInput): ni se guarda ni se toma como borrado.
+    if (!fecha && entrada.validity && entrada.validity.badInput) {
+        if (!(opciones && opciones.conservarEscritura)) {
+            obraSeguimientoFechaTecleando = false;
+            $input.val('').val(obraSeguimientoFechaPersistida);
+        }
+        establecerEstadoFechaObraSeguimiento('La fecha est\u00e1 incompleta o no existe: no se guard\u00f3.', true);
+        return;
+    }
+
+    obraSeguimientoFechaTecleando = false;
+    if (fecha === obraSeguimientoFechaPersistida) {
+        establecerEstadoFechaObraSeguimiento('', false);
+        return;
+    }
+    guardarFechaFinalizacionObraSeguimiento(idPrevisita, fecha);
+}
+
+function guardarFechaFinalizacionObraSeguimiento(idPrevisita, fecha) {
+    obraSeguimientoOcupado = true;
+    $('#obraSeguimientoFechaFin').prop('disabled', true);
+    $('#obraSeguimientoSelect').prop('disabled', true);
+    establecerEstadoFechaObraSeguimiento('Guardando...', false);
+
+    solicitarObraSeguimiento('seguimientoObraActualizarFecha', idPrevisita, 0, function (resultado) {
+        obraSeguimientoOcupado = false;
+        if (resultado.ok) {
+            renderizarObraSeguimiento(resultado.data);
+            establecerEstadoFechaObraSeguimiento('Fecha de finalizaci\u00f3n guardada.', false);
+            return;
+        }
+        // Ante un error se recupera el valor realmente persistido y se informa el motivo.
+        consultarObraSeguimiento(idPrevisita, function () {
+            establecerEstadoFechaObraSeguimiento(resultado.msg, true);
+        });
+    }, { fecha_finalizacion: fecha }, function (resultado) {
+        // El modal se cerro (o cambio) antes de la respuesta: el resultado se informa igual.
+        if (!resultado.ok) {
+            mostrarError(escapeHtmlDocumentoEmitido(
+                'No se pudo guardar la fecha de finalizaci\u00f3n del seguimiento ' + idPrevisita + ': ' + resultado.msg
+            ), 6);
+        }
+        // Si se reabrio el mismo Seguimiento, se vuelve a leer para no mostrar el valor anterior.
+        if (obraSeguimientoIdActual() === idPrevisita) {
+            consultarObraSeguimiento(idPrevisita);
+        }
+    });
+}
+
+$(document)
+    .on('focus pointerdown', '#obraSeguimientoFechaFin', function () {
+        obraSeguimientoFechaTecleando = false;
+    })
+    .on('keydown', '#obraSeguimientoFechaFin', function (evento) {
+        if (evento.key === 'Enter') {
+            evento.preventDefault();
+            confirmarFechaFinalizacionObraSeguimiento({ conservarEscritura: true });
+            return;
+        }
+        if (['Tab', 'Escape', 'Shift'].indexOf(evento.key) === -1) {
+            obraSeguimientoFechaTecleando = true;
+        }
+    })
+    .on('change', '#obraSeguimientoFechaFin', function () {
+        if (!obraSeguimientoFechaTecleando) {
+            confirmarFechaFinalizacionObraSeguimiento();
+        }
+    })
+    .on('blur', '#obraSeguimientoFechaFin', function () {
+        // Si el campo sigue siendo el activo, lo que perdio el foco es la ventana: la edicion no termino.
+        if (document.activeElement !== this) {
+            confirmarFechaFinalizacionObraSeguimiento();
+        }
+    });
+// Cerrar el modal confirma una edicion valida pendiente (no todos los navegadores quitan el foco al hacer clic).
+$(document).on('hide.bs.modal', '#modalAsignarObraSeguimiento', function () {
+    confirmarFechaFinalizacionObraSeguimiento();
+});
+
+// Respuesta de un alta/baja de obra que llego con el modal ya cerrado o en otro Seguimiento.
+function resolverEscrituraObsoletaObraSeguimiento(idPrevisita) {
+    return function (resultado) {
+        if (resultado.ok) {
+            actualizarIndicadorObraSeguimiento(idPrevisita, !!resultado.data.obra, resultado.data.oc_cargada);
+        } else {
+            mostrarError(escapeHtmlDocumentoEmitido(resultado.msg));
+        }
+        if (obraSeguimientoIdActual() === idPrevisita) {
+            consultarObraSeguimiento(idPrevisita);
+        }
+    };
+}
+
+function asignarObraSeguimiento(idObra) {
+    const idPrevisita = obraSeguimientoIdActual();
+    if (!idPrevisita || !idObra || obraSeguimientoOcupado) {
+        return;
+    }
+
+    obraSeguimientoOcupado = true;
+    $('#obraSeguimientoSelect').prop('disabled', true);
+
+    solicitarObraSeguimiento('seguimientoObraAsignar', idPrevisita, idObra, function (resultado) {
+        obraSeguimientoOcupado = false;
+        if (resultado.ok) {
+            establecerEstadoObraSeguimiento('', false);
+            renderizarObraSeguimiento(resultado.data);
+            return;
+        }
+        mostrarError(escapeHtmlDocumentoEmitido(resultado.msg));
+        consultarObraSeguimiento(idPrevisita);
+    }, null, resolverEscrituraObsoletaObraSeguimiento(idPrevisita));
+}
+
+function quitarObraSeguimiento(idObra, nombre) {
+    const idPrevisita = obraSeguimientoIdActual();
+    if (!idPrevisita || !idObra || obraSeguimientoOcupado) {
+        return;
+    }
+
+    mostrarConfirmacion(
+        `¿Quitar la obra <strong>${escapeHtmlDocumentoEmitido(nombre || ('#' + idObra))}</strong> de este seguimiento?`,
+        function () {
+            // El modal pudo cerrarse o cambiar de Seguimiento mientras estaba la confirmacion.
+            if (obraSeguimientoIdActual() !== idPrevisita || obraSeguimientoOcupado) {
+                return;
+            }
+
+            obraSeguimientoOcupado = true;
+            $('#obraSeguimientoSelect').prop('disabled', true);
+
+            solicitarObraSeguimiento('seguimientoObraQuitar', idPrevisita, idObra, function (resultado) {
+                obraSeguimientoOcupado = false;
+                if (resultado.ok) {
+                    establecerEstadoObraSeguimiento('', false);
+                    renderizarObraSeguimiento(resultado.data);
+                    return;
+                }
+                mostrarError(escapeHtmlDocumentoEmitido(resultado.msg));
+                consultarObraSeguimiento(idPrevisita);
+            }, null, resolverEscrituraObsoletaObraSeguimiento(idPrevisita));
+        },
+        function () {},
+        'AD',
+        'Quitar',
+        'Cancelar'
+    );
+}
+
+function abrirModalAsignarObraSeguimientoDesdeListado(idPrevisita) {
+    const $modal = $('#modalAsignarObraSeguimiento');
+    if (!$modal.length) {
+        return;
+    }
+
+    inicializarSelectObraSeguimiento();
+    resetearModalObraSeguimiento();
+
+    $modal.data('id', idPrevisita);
+    $modal.find('[data-obra-field="id_previsita"]').text(idPrevisita || '-');
+    $modal.modal('show');
+
+    if (!idPrevisita || idPrevisita <= 0) {
+        establecerEstadoObraSeguimiento('No se pudo cargar la obra.', true);
+        return;
+    }
+
+    consultarObraSeguimiento(idPrevisita);
+}
+
+// Cerrar el modal descarta solicitudes en vuelo y limpia el estado (otro Seguimiento no hereda datos).
+$(document).on('hidden.bs.modal', '#modalAsignarObraSeguimiento', resetearModalObraSeguimiento);
 
 function construirHtmlAccionesHistorialPresupuesto(acciones, idPrevisita, idPresupuesto) {
     if (!Array.isArray(acciones) || !acciones.length) {
@@ -2108,6 +2831,15 @@ function presupuestoAcciones(elemento){
             case 'dashboard_seguimiento':
                 var idPrevisitaDashboard = Number($(elemento).data('id') || $(elemento).closest('tr').data('id') || 0);
                 abrirModalDashboardSeguimientoDesdeListado(idPrevisitaDashboard);
+            break;
+
+            case 'asignar_obra':
+                var idPrevisitaObra = Number($(elemento).data('id') || $(elemento).closest('tr').data('id') || 0);
+                abrirModalAsignarObraSeguimientoDesdeListado(idPrevisitaObra);
+            break;
+
+            case 'quitar_obra_seguimiento':
+                quitarObraSeguimiento(Number($(elemento).data('idObra')) || 0, String($(elemento).data('nombre') || ''));
             break;
 
             case 'pdf': // generar pdf del usuario
