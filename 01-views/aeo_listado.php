@@ -35,7 +35,7 @@ $comparisons = ['<>','<>','<>'];
 $values = ['Desactivado','eliminar','Super Administrador'];
 $orderBy = [['apellidos', 'ASC'],['nombres','ASC']];
 $selectColumns = ['id_usuario','apellidos', 'nombres'];
-$agentes = db_select_with_filters($table, $columns, $comparisons, $values, $orderBy, $selectColumns);
+$agentes = db_select_with_filters_V2($table, $columns, $comparisons, $values, $orderBy, '', $selectColumns); // V2: conexión utf8mb4
 //dd($agentes);
 
 $leyenda = ""; // Texto deshabilitado en la primera opción
@@ -110,6 +110,17 @@ $keysArray = [
     ['obas_obra_id', 'obras', 'obra_id', ['obra_nombre']]
 ];
 $arrayJoineado = arrayJoin($registros, $keysArray);
+
+// obas_dispositivo llegó por db_select_with_filters() (conexión latin1 = Windows-1252 en MySQL):
+// se revierte la conversión de esa conexión para obtener el texto almacenado, igual que en el listado
+// filtrado (utf8mb4). Solo para visualización; la doble/triple codificación histórica la resuelve
+// normalizarMojibake.js. Los datos de novedades (procesados arriba) y la BD no se modifican.
+foreach ($arrayJoineado as &$registroAeo) {
+    if (isset($registroAeo['obas_dispositivo']) && $registroAeo['obas_dispositivo'] !== '') {
+        $registroAeo['obas_dispositivo'] = mb_convert_encoding($registroAeo['obas_dispositivo'], 'UTF-8', 'Windows-1252');
+    }
+}
+unset($registroAeo);
 //dd($arrayJoineado);
 
 $arrayJoineado = sortArrayMultiple($arrayJoineado, ['obas_fecha' => 'asc','apellidos' => 'asc','obas_id_usuario' => 'asc','obas_obra_id' => 'asc','obas_estado' => 'asc']);
@@ -349,6 +360,7 @@ $filas = registrosToFilas($arrayJoineado, $claves, $acciones, $clases, $trData);
 <script src="../07-funciones_js/sAlertAutoCloseV2.js"></script>
 <script src="../07-funciones_js/actualizarDataTableConFiltrados.js"></script>
 <script src="../07-funciones_js/resetearDataTable.js"></script>
+<script src="../07-funciones_js/normalizarMojibake.js"></script>
 <script src="../07-funciones_js/historicoAEO.js"></script>
 <script src="../07-funciones_js/ayudaAEO.js"></script>
 <!-- Page specific script -->
@@ -498,7 +510,20 @@ document.addEventListener("DOMContentLoaded", function() {
 });
 
 function processTableRows() {
-    const rows = document.querySelectorAll("#current_table tbody tr");
+    // Solo filas de registros (excluye la fila "sin datos" que DataTables agrega a una tabla vacía)
+    const rows = document.querySelectorAll("#current_table tbody tr[data-id_usuario]");
+
+    // Dispositivo: revertir doble/triple codificación histórica (solo visualización; la BD no se modifica)
+    rows.forEach(row => {
+        const dispositivoCell = row.querySelector(".dispositivo_class");
+        if (dispositivoCell) {
+            const original = dispositivoCell.textContent;
+            const normalizado = normalizarMojibake(original);
+            if (normalizado !== original) {
+                dispositivoCell.textContent = normalizado;
+            }
+        }
+    });
 
     // Primera iteración: cálculo de horas parciales y aplicación de estilos según criterios.
     for (let i = 0; i < rows.length; i++) {
@@ -615,7 +640,7 @@ function processTableRows() {
                     const apellidoContent = apellidoCell.textContent.trim();
                     const dispositivoContent = dispositivoCell.textContent.trim();
 
-                    if (apellidoContent !== dispositivoContent) {
+                    if (difiereApellidoDispositivo(apellidoContent, dispositivoContent)) {
                         dispositivoCell.classList.add("text-white", "bg-danger"); // Aplicar clases de advertencia
                     }
                 }
@@ -683,7 +708,7 @@ function processTableRows() {
                 const apellidoContent = apellidoCell.textContent.trim();
                 const dispositivoContent = dispositivoCell.textContent.trim();
 
-                if (apellidoContent !== dispositivoContent) {
+                if (difiereApellidoDispositivo(apellidoContent, dispositivoContent)) {
                     dispositivoCell.classList.add("text-white", "bg-danger"); // Aplicar clases de advertencia
                 }
             }
@@ -781,6 +806,12 @@ function limpiarUltimoTd(row) {
             accionDelete.classList.add('v-accion-hidden');
         }
     }
+}
+
+// Advertencia de dispositivo: apellido y dispositivo difieren si no son iguales ignorando SOLO
+// mayúsculas/minúsculas. Acentos, ñ/n y cualquier otra letra siguen distinguiéndose.
+function difiereApellidoDispositivo(apellido, dispositivo) {
+    return apellido.toLowerCase() !== dispositivo.toLowerCase();
 }
 
 function marcarComoError(row, nextRow = null) {

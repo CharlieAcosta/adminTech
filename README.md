@@ -477,6 +477,10 @@ MODIFY accion ENUM(
 
 ## Reglas del PDF emitido de presupuesto
 
+- Las condiciones generales de ECOTECHOS S.R.L. se mantienen en `condicionesPresupuestoHtml` dentro de `07-funciones_js/accordionVisita.js`. Empiezan en una página nueva después del resumen y el total, y continúan con la paginación y numeración del presupuesto.
+- La forma de pago indicada en las condiciones generales es 40% de anticipo y certificaciones por avance de obra.
+- Toda nueva emisión usa las condiciones vigentes, incluso cuando se genera a partir de un presupuesto anterior. La visualización, la descarga y el reenvío de una emisión existente usan el PDF que se guardó al emitirla.
+
 - El titulo de cada tarea se toma desde la descripcion visible de la tarea en el presupuesto.
 - El titulo corta en el primer delimitador que aparezca entre punto, coma, guion medio, asterisco o dos puntos.
 - El delimitador encontrado no se conserva: se reemplaza por un punto final.
