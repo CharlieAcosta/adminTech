@@ -719,7 +719,8 @@ function tablaEscrituraGenericaBloqueadaFuncionesPhp($tabla): bool
     }
 
     // seguimiento_agentes conserva las relaciones historicas. seguimientoObraModel valida las escrituras de obra.
-    return in_array(strtolower($tabla), ['materiales_visita', 'seguimiento_agentes', 'seguimiento_obras'], true);
+    // ordenes_compra solo se escribe por ordenCompraModel: su primera OC historica define el inicio del periodo del Seguimiento.
+    return in_array(strtolower($tabla), ['materiales_visita', 'seguimiento_agentes', 'seguimiento_obras', 'ordenes_compra'], true);
 }
 
 // Tablas cuya lectura/escritura por las rutas genéricas (simpleInsertInDB() y

@@ -309,6 +309,7 @@
           <div class="card-body p-2">
             <div id="dashboardSeguimientoJornalesPeriodo" class="small text-muted mb-2 d-none"></div>
             <div id="dashboardSeguimientoJornalesAviso" class="alert alert-warning py-2 px-3 small mb-2 d-none" role="alert"></div>
+            <div id="dashboardSeguimientoJornalesTitularidad" class="small text-muted mb-2 d-none"></div>
 
             <div id="dashboardSeguimientoJornalesResumen" class="mb-2">
               <p class="text-center text-muted mb-0" data-jornales-resumen-aviso role="status">Cargando datos...</p>

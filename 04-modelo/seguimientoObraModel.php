@@ -180,11 +180,19 @@ if (!function_exists('seguimientoObraAsignar')) {
     function seguimientoObraAsignar(int $idPrevisita, int $idObra, array $actor): array
     {
         $db = seguimientoAgentesAbrirConexion();
+        $idObraBloqueada = null;
 
         try {
             if (!tabla_existe($db, 'seguimiento_obras')) {
                 return seguimientoAgentesResultado(false, 503, 'La asignacion de obra aun no esta disponible: falta ejecutar la migracion.');
             }
+
+            // v2.0: vinculacion y validacion de asignaciones manuales se serializan por obra (misma exclusion que las
+            // altas de agentes y los cambios de fecha); todo se lee y valida con el bloqueo tomado.
+            if (!seguimientoAgentesAdquirirBloqueoObraEnConexion($db, $idObra)) {
+                return seguimientoAgentesResultado(false, 503, 'Hay otra operacion en curso sobre la misma obra. Intente nuevamente en unos instantes.');
+            }
+            $idObraBloqueada = $idObra;
 
             $seguimiento = seguimientoAgentesEstadoSeguimientoEnConexion($db, $idPrevisita);
             if ($seguimiento === null) {
@@ -215,6 +223,19 @@ if (!function_exists('seguimientoObraAsignar')) {
             )[0] ?? null;
             if ($existente) {
                 return seguimientoAgentesResultado(false, 409, 'El seguimiento ya tiene una obra asignada.');
+            }
+
+            // R8/R14: las asignaciones manuales vigentes conservadas se revalidan al vincular la obra. La vinculacion
+            // nueva no tiene fecha de finalizacion (periodo abierto desde la primera OC historica).
+            $vigentesPropias = seguimientoAgentesVigentesEnConexion($db, $idPrevisita);
+            if ($vigentesPropias) {
+                $inicioPropio = seguimientoJornalesFechaInicioEnConexion($db, $idPrevisita);
+                if ($inicioPropio !== null) {
+                    $conflictos = seguimientoAgentesConflictosEnConexion($db, $idObra, $idPrevisita, $vigentesPropias, $inicioPropio, null);
+                    if ($conflictos) {
+                        return seguimientoAgentesResultado(false, 409, seguimientoAgentesMensajeConflictos($conflictos, 'No se puede vincular la obra:'));
+                    }
+                }
             }
 
             $idUsuarioAlta = (int)($actor['id_usuario'] ?? 0);
@@ -263,6 +284,9 @@ if (!function_exists('seguimientoObraAsignar')) {
                 seguimientoObraConstruirDatosEnConexion($db, $idPrevisita, true)
             );
         } finally {
+            if ($idObraBloqueada !== null) {
+                seguimientoAgentesLiberarBloqueoObraEnConexion($db, $idObraBloqueada);
+            }
             mysqli_close($db);
         }
     }
@@ -276,11 +300,19 @@ if (!function_exists('seguimientoObraQuitar')) {
     function seguimientoObraQuitar(int $idPrevisita, int $idObra, array $actor): array
     {
         $db = seguimientoAgentesAbrirConexion();
+        $idObraBloqueada = null;
 
         try {
             if (!tabla_existe($db, 'seguimiento_obras')) {
                 return seguimientoAgentesResultado(false, 503, 'La asignacion de obra aun no esta disponible: falta ejecutar la migracion.');
             }
+
+            // v2.0: se serializa con las altas de agentes y los cambios de fecha de la misma obra. Las asignaciones
+            // manuales vigentes NO se borran ni desactivan: se conservan y se revalidan al vincular una obra (R14).
+            if (!seguimientoAgentesAdquirirBloqueoObraEnConexion($db, $idObra)) {
+                return seguimientoAgentesResultado(false, 503, 'Hay otra operacion en curso sobre la misma obra. Intente nuevamente en unos instantes.');
+            }
+            $idObraBloqueada = $idObra;
 
             $seguimiento = seguimientoAgentesEstadoSeguimientoEnConexion($db, $idPrevisita);
             if ($seguimiento === null) {
@@ -334,6 +366,9 @@ if (!function_exists('seguimientoObraQuitar')) {
                 seguimientoObraConstruirDatosEnConexion($db, $idPrevisita, $seguimiento['oc_cargada'])
             );
         } finally {
+            if ($idObraBloqueada !== null) {
+                seguimientoAgentesLiberarBloqueoObraEnConexion($db, $idObraBloqueada);
+            }
             mysqli_close($db);
         }
     }
@@ -349,10 +384,21 @@ if (!function_exists('seguimientoObraActualizarFechaFinalizacion')) {
     function seguimientoObraActualizarFechaFinalizacion(int $idPrevisita, $fecha, array $actor): array
     {
         $db = seguimientoAgentesAbrirConexion();
+        $idObraBloqueada = null;
 
         try {
             if (!tabla_existe($db, 'seguimiento_obras') || !columna_existe($db, 'seguimiento_obras', 'fecha_finalizacion')) {
                 return seguimientoAgentesResultado(false, 503, 'La fecha de finalizacion aun no esta disponible: falta ejecutar la migracion.');
+            }
+
+            // v2.0: la fecha delimita el periodo y por lo tanto las superposiciones de asignaciones manuales: se serializa
+            // con las demas operaciones de la obra. La obra se lee para saber cual bloquear y se vuelve a leer con el bloqueo.
+            $obraPrevia = seguimientoAgentesObraDelSeguimientoEnConexion($db, $idPrevisita);
+            if ($obraPrevia !== null) {
+                if (!seguimientoAgentesAdquirirBloqueoObraEnConexion($db, (int)$obraPrevia['id_obra'])) {
+                    return seguimientoAgentesResultado(false, 503, 'Hay otra operacion en curso sobre la misma obra. Intente nuevamente en unos instantes.');
+                }
+                $idObraBloqueada = (int)$obraPrevia['id_obra'];
             }
 
             $seguimiento = seguimientoAgentesEstadoSeguimientoEnConexion($db, $idPrevisita);
@@ -386,6 +432,9 @@ if (!function_exists('seguimientoObraActualizarFechaFinalizacion')) {
             }
 
             $idObra = (int)$asignacion['id_obra'];
+            if ($idObraBloqueada !== $idObra) {
+                return seguimientoAgentesResultado(false, 409, 'La obra vinculada al seguimiento cambio durante la operacion. Intente nuevamente.');
+            }
             $anterior = $asignacion['fecha_finalizacion'] !== null ? (string)$asignacion['fecha_finalizacion'] : null;
             $nueva = $validacion['fecha'];
 
@@ -396,6 +445,19 @@ if (!function_exists('seguimientoObraActualizarFechaFinalizacion')) {
                     'Sin cambios.',
                     seguimientoObraConstruirDatosEnConexion($db, $idPrevisita, $seguimiento['oc_cargada'])
                 );
+            }
+
+            // R8: el periodo nuevo no puede superponerse con asignaciones manuales vigentes de los mismos agentes en
+            // otros Seguimientos de la obra. Se evalua el periodo NUEVO: acortarlo puede resolver un conflicto previo.
+            $vigentesPropias = seguimientoAgentesVigentesEnConexion($db, $idPrevisita);
+            if ($vigentesPropias) {
+                $inicioPropio = seguimientoJornalesFechaInicioEnConexion($db, $idPrevisita);
+                if ($inicioPropio !== null) {
+                    $conflictos = seguimientoAgentesConflictosEnConexion($db, $idObra, $idPrevisita, $vigentesPropias, $inicioPropio, $nueva);
+                    if ($conflictos) {
+                        return seguimientoAgentesResultado(false, 409, seguimientoAgentesMensajeConflictos($conflictos, 'No se puede modificar la fecha de finalizacion:'));
+                    }
+                }
             }
 
             $stmt = mysqli_prepare(
@@ -431,6 +493,9 @@ if (!function_exists('seguimientoObraActualizarFechaFinalizacion')) {
                 seguimientoObraConstruirDatosEnConexion($db, $idPrevisita, $seguimiento['oc_cargada'])
             );
         } finally {
+            if ($idObraBloqueada !== null) {
+                seguimientoAgentesLiberarBloqueoObraEnConexion($db, $idObraBloqueada);
+            }
             mysqli_close($db);
         }
     }

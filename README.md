@@ -128,6 +128,72 @@ Referencias de implementacion:
 - **Limitaciones vigentes.** Algunas fechas históricas son irrecuperables. Siguen pendientes las comprobaciones del rendimiento y del identificador del taller en producción. D7 conserva la cobertura con fixtures y H4 la validación con pruebas aisladas documentadas en v1.8.
 - **Deuda preventiva de Orden de compra.** Si una OC activa carece de fecha de carga válida y la aprobación está fechada, la etapa puede aparecer **En curso** pese a existir evidencia de cierre. La revisión en DESA encontró cero casos. Producción quedó fuera de la revisión. Una corrección futura puede separar el estado acreditado de la disponibilidad de la fecha de carga.
 
+### Panel de analítica v2.0
+
+**Estado.** Cerrada y publicada en la rama `dashboard-analityc`. Está pendiente de integrar en `dev` y no se desplegó en producción. La migración D se ejecutó y validó en DESA. No debe asumirse que se ejecutó en otro entorno. La v2.0 identifica exclusivamente al Panel de analítica y no modifica la versión general de ADMINTECH.
+
+#### Arquitectura funcional
+
+- **Modelo híbrido.** Combina la asignación manual de agentes de la v1.7, la identificación automática de la v1.8 y los indicadores de la v1.9. No hay un selector de modo: un Seguimiento está en **modo manual** si tiene al menos una asignación vigente y en **modo automático** si no tiene ninguna. El Panel muestra el modo junto a la línea del período y el icono del listado lo indica con color y tooltip.
+- **Modo automático.** Identifica a los agentes con fichajes de AEO no eliminados en la obra y el período, como en la v1.8. Los agentes nuevos se incorporan solos al aparecer su evidencia. El cálculo no filtra por perfil ni por estado actual del usuario.
+- **Modo manual.** Se consideran exclusivamente los agentes asignados, con las mismas reglas de fichajes, novedades, multiplicadores, deduplicación y reparto entre obras. Cada jornada exige un fichaje del agente en la obra. La asignación sola no genera consumo y el modo se conserva aunque los asignados no tengan fichajes o novedades computables.
+- **Titularidad por agente, fecha y obra.** Cuando varios Seguimientos elegibles comparten una obra física, cada jornada la recibe un único Seguimiento. (1) Un Seguimiento con el agente asignado manualmente tiene prioridad sobre los automáticos. (2) Si no hay titular manual, gana el automático con menor `previsitas.log_alta` y, a igualdad, el menor `id_previsita`. No se usa la fecha de vinculación de la obra. La resolución se hace por jornada y solo dentro de los períodos coincidentes: un Seguimiento automático más antiguo con período abierto conserva su prioridad sobre los posteriores mientras sus fechas coincidan, y el Panel del postergado informa cuántas jornadas se imputaron a otro Seguimiento. Los períodos no se modifican automáticamente. Una función pura (`seguimientoJornalesResolverTitular`) decide el titular y no depende del orden de apertura de los Paneles ni del orden de los resultados SQL.
+- **Pendientes y jornadas sin titular.** La titularidad se resuelve antes de imputar o clasificar una jornada. Los pendientes ordinarios quedan solo en el Seguimiento titular. Si todos los Seguimientos elegibles de la obra están en modo manual y ninguno tiene al agente, sus jornadas **no se imputan**, no se cuentan como pendientes ni entran en utilizados o excedentes: el Panel informa las jornadas sin titular. Esa cantidad puede repetirse en los Paneles de otros Seguimientos de la misma obra y no es acumulable. No se duplican jornales ni valorizaciones, y se conserva el reparto proporcional entre obras.
+- **Elegibilidad.** Se conservan los criterios de la v1.9: obra vinculada, OC histórica válida, período aplicable y Seguimiento no eliminado. No se agregaron exclusiones por estados Cancelada o Vencida. La fecha de finalización relevante es la del Seguimiento, no `obras.obra_estado`.
+- **Cambio de modo y retroactividad.** Agregar la primera asignación cambia el Seguimiento a modo manual y quitar la última lo devuelve al automático. En ambos casos se recalcula todo el período, no solo desde la fecha de la operación, y el modal pide confirmación. No existe vigencia temporal por agente. Un Seguimiento antiguo que se vincule a una obra, o cuya fecha de finalización se modifique, también puede quedarse con jornadas que otro Seguimiento mostraba antes.
+- **Red de seguridad D7.** El bloqueo D7 general se reemplazó por la resolución de titularidad. D7 sobrevive como protección excepcional: si dos Seguimientos tienen asignado al mismo agente con períodos superpuestos por datos preexistentes, o la antigüedad de dos automáticos no es comparable (`log_alta` nulo o inválido, sin inventar otro criterio), la jornada no se contabiliza en ninguno, se informa el conflicto (motivo `conflicto_entre_seguimientos`) y se identifican los Seguimientos involucrados.
+- **H4.** Una OC histórica conserva el cálculo y la prioridad. Sin OC `cargada` no se pueden asignar agentes, pero sí quitarlos. Los perfiles autorizados conservan las operaciones de obra y fecha permitidas. Sin obra vinculada no se asignan agentes ni se imputan jornales; las asignaciones vigentes conservadas no se borran ni se desactivan y se revalidan al vincular una obra.
+
+#### Persistencia
+
+- **Tabla `seguimiento_agentes`.** Se reutiliza la tabla de relaciones agente-Seguimiento y se agrega la columna `vigente`. Las nueve relaciones históricas anteriores a la v1.8 se conservan y quedan inactivas (`vigente = 0`): ninguna se activa automáticamente.
+- **Altas, bajas y reactivación.** Las altas insertan con `vigente = 1`. Reasignar un agente con una relación inactiva la reactiva y conserva `id_usuario_alta` y `created_at` originales; la restricción única `(id_previsita, id_usuario)` impide duplicados. La baja es lógica: pone `vigente = 0` y no borra filas.
+- **Auditoría.** Las altas, reactivaciones y bajas se auditan en `SEGUIMIENTO - AGENTES` con el usuario responsable de la sesión. Las operaciones que no cambian el estado o que se rechazan no generan eventos de éxito.
+- **Permisos.** La administración de agentes sigue limitada a `Super Administrador` y `Administrador`. Siguen sin poder asignarse `Super Administrador`, `Administrador` y `Administrativo`, ni usuarios inactivos o eliminados. La restricción no altera el cálculo automático, que no distingue perfiles.
+
+#### Integridad y concurrencia
+
+- **Prevención de duplicaciones (R8).** Un mismo agente no puede quedar asignado a dos Seguimientos de la misma obra con períodos superpuestos (un período sin fecha de finalización es abierto). Se permite en obras diferentes o con períodos disjuntos. Se valida al asignar un agente, al vincular una obra (se revalidan las asignaciones conservadas) y al modificar la fecha de finalización.
+- **Bloqueos por obra.** Las validaciones y las escrituras se serializan con `GET_LOCK('admintech_seg_obra_<id_obra>')`, tomado por cada solicitud sobre su propia conexión, con relectura de los datos dentro del bloqueo. Se libera ante éxito, error, excepción o fin de la conexión, y si no se obtiene en 10 segundos la operación responde HTTP 503 sin escribir. Las operaciones sobre obras distintas no se bloquean entre sí. No se usan transacciones como garantía de atomicidad porque las tablas InnoDB y MyISAM conviven.
+- **Protección de rutas genéricas.** Las rutas genéricas de escritura de `funciones.php` están bloqueadas para `materiales_visita`, `seguimiento_agentes`, `seguimiento_obras` y `ordenes_compra`. Las órdenes de compra se gestionan solo mediante su modelo específico: crear, editar o cambiar el estado de una OC no modifica `created_at`, de modo que la primera OC histórica sigue definiendo el inicio del período y una OC anulada lo conserva.
+- **Eliminación y restitución de Seguimientos.** Un Seguimiento eliminado no compite y conserva sus asignaciones, que no se pueden consultar ni dar de baja mientras siga eliminado. La restitución no tiene un camino en la interfaz; si se realizara de forma excepcional sobre los datos y generara una doble asignación, D7 la contiene.
+
+#### Migración
+
+- **Archivo.** [`2026-12-17-A_seguimiento_agentes_vigente.sql`](11-migraciones_sql/2026-12-17-A_seguimiento_agentes_vigente.sql). Es la cuarta migración funcional del desarrollo del Panel (denominada D, tras A de agentes, B de obras y C de fecha de finalización) y usa el sufijo A porque es la primera migración de su día, conforme a la convención diaria.
+- **Alcance.** Agrega únicamente la columna `seguimiento_agentes.vigente TINYINT(1) NOT NULL DEFAULT 0`. No modifica otras tablas, no activa asignaciones históricas y es aditiva e idempotente en MySQL 5.7.
+- **Compatibilidad previa a la migración.** Sin la columna, el cálculo funciona en modo automático, el Panel informa que la asignación manual requiere la migración y las altas y bajas responden HTTP 503 sin escribir. La ausencia de la estructura se distingue de un error SQL real, que se informa como error y nunca se oculta como modo automático. La disponibilidad de la estructura debe verificarse de forma independiente en cada entorno.
+- **Estado.** Se ejecutó y validó en DESA (registrada en el módulo de migraciones, con las nueve relaciones históricas inactivas). No debe asumirse que se ejecutó en producción.
+- **Reversión a v1.7.** El código de la v1.7 desconoce `vigente`: si se volviera a él, leería también las relaciones inactivas como asignaciones. Una reversión debería acompañarse de una revisión de esas filas.
+
+#### Interfaz
+
+- **Icono y modal.** Se recuperó el icono `fa-people-roof` (gris `#6C757D` en modo automático y verde `#288329` en manual, con tooltip) y el modal de la v1.7, adaptado con indicador de modo, texto de ayuda, obra y mensajes de restricción. La primera alta y la última baja piden confirmación. El modal conserva su comportamiento estático.
+- **Foco del buscador.** El buscador del selector de agentes recibe el foco al desplegarse, mediante los eventos `select2:open` y `shown.bs.modal`, solo en este modal.
+- **Panel.** Mantiene sus nueve indicadores de Jornales, sin cambios de tamaño, colores ni tipografía, y agrega avisos discretos de modo, jornadas imputadas a otro Seguimiento, jornadas sin titular y migración pendiente. No se agrega un indicador permanente de pendientes cuando su cantidad es cero.
+- **Responsive.** Validado en viewports de 1.440, 900 y 390 px. El listado conserva el comportamiento responsive existente (acciones accesibles al expandir la fila) y el Panel conserva la distribución de la v1.9: cinco y cuatro indicadores en escritorio y redistribución en anchos menores.
+
+#### Validaciones
+
+- **Regresión en DESA (datos reales, solo lectura).** Sobre 588 Seguimientos, 490 con datos y 98 nulos, los campos preexistentes del Panel resultaron idénticos a los de la v1.9, con y sin la migración; solo cambió el metadato que indica que la asignación manual está disponible. Esa equivalencia vale mientras no existan Seguimientos que compartan obra con asignaciones o prioridades distintas: en esos escenarios las nuevas reglas producen diferencias intencionales.
+- **Pruebas funcionales con datos persistidos.** En una base MySQL aislada, con la estructura real, se ejecutaron los modelos y controladores reales: modo automático, manual, cambio de modo, reactivación, baja, prioridad manual, prioridad por antigüedad, desempate, superposiciones parciales, jornadas sin titular, pendientes, D7, reparto entre obras, H4, estados del Seguimiento, permisos y auditoría, además de las operaciones de obra y fecha. En escenarios de un único Seguimiento por obra, el cálculo coincide con el de la v1.9.
+- **Concurrencia real.** Procesos PHP independientes con conexiones MySQL distintas y `GET_LOCK` real: altas y reactivaciones simultáneas incompatibles, alta contra cambio de fecha, alta contra vinculación o cambio de obra, operaciones independientes y liberación de bloqueos. Hubo 134 repeticiones persistidas. Los controles negativos, con el bloqueo anulado, reprodujeron la doble asignación y demostraron la sensibilidad de las pruebas.
+- **Interfaz.** Validación visual autenticada en escritorio y validación en Chrome automatizado del listado, el modal y el Panel, incluidos el selector de agentes (14 comprobaciones) y el responsive en tres anchos (39 comprobaciones). Las pruebas de navegador usan servidores de dobles o fixtures, sin escribir en la base de DESA.
+- **Integridad.** Las fuentes de datos relevantes no cambiaron durante las pruebas y las nueve relaciones históricas siguieron inactivas. El Seguimiento con consumo excedido de referencia en DESA conservó sus resultados.
+- **Rendimiento.** La consulta de «otros Seguimientos» se reemplazó por una consulta agrupada de participantes con sus asignaciones vigentes y se agregó una comprobación de estructura. En DESA, con la migración ejecutada, 586 de 588 respuestas mantuvieron la cantidad de consultas; el Seguimiento de referencia pasó de 31 a 32 y otro de 28 a 30. La mediana fue de unos 6 ms y el percentil 95 de unos 24 ms. No se agregaron índices.
+
+#### Limitaciones y pendientes
+
+- Siguen pendientes las comprobaciones del rendimiento y del identificador del taller en producción.
+- Algunas fechas históricas son irrecuperables.
+- Los importes redondeados a centavos no distinguen un positivo inferior a esa precisión de un cero recibido.
+- Deuda preventiva de OC: si una OC activa carece de fecha de carga válida y la aprobación está fechada, la etapa puede aparecer **En curso** pese a existir evidencia de cierre. La revisión en DESA encontró cero casos y producción quedó fuera de la revisión.
+- La restitución excepcional de un Seguimiento eliminado con asignaciones queda cubierta por D7.
+- Mejoras generales de accesibilidad pendientes (la validación incluyó teclado en el selector de agentes, pero no lectores de pantalla ni otros navegadores).
+- El foco automático del buscador queda pendiente en otros Select2 del sistema, como el del modal de obra.
+- **ADMINTECH — Normalización integral de codificación UTF-8.** Requerimiento independiente pendiente: se detectaron datos almacenados con codificación incorrecta y conexiones PHP con distintos juegos de caracteres.
+- **ADMINTECH — Seguridad integral.** Requerimiento independiente y prioritario por la deuda técnica identificada. La protección de `ordenes_compra` frente a escrituras genéricas no lo reemplaza.
+
 ### Pedido de Materiales - Reglas de botones e iconos
 
 - **BRP - Realizar pedido**
