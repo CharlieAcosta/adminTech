@@ -550,6 +550,89 @@ if (!function_exists('seguimientoJornalesValidarFechaFinalizacion')) {
     }
 }
 
+if (!function_exists('seguimientoJornalesAntiguedadValida')) {
+    /**
+     * R5. previsitas.log_alta es el unico criterio de antiguedad. Es valido solo con el formato exacto
+     * 'YYYY-MM-DD HH:MM:SS' y una fecha real (nulo, vacio o '0000-00-00 ...' no son comparables).
+     */
+    function seguimientoJornalesAntiguedadValida($logAlta): bool
+    {
+        if (!is_string($logAlta) || !preg_match('/^(\d{4})-(\d{2})-(\d{2}) ([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/', $logAlta, $m)) {
+            return false;
+        }
+
+        return (int)$m[1] >= 1 && checkdate((int)$m[2], (int)$m[3], (int)$m[1]);
+    }
+}
+
+if (!function_exists('seguimientoJornalesResolverTitular')) {
+    /**
+     * v2.0 (modelo hibrido). Funcion PURA: determina que Seguimiento es el titular de la jornada de UN agente en UNA
+     * fecha de UNA obra, entre los Seguimientos elegibles de esa obra (no eliminados, con OC historica y periodo valido).
+     * Resultado independiente del orden de los participantes.
+     *
+     *   1. Participantes vigentes = los que contienen la fecha (inicio y fin inclusivos).
+     *   2. Un participante es MANUAL si tiene al menos un agente asignado vigente; si no, es AUTOMATICO.
+     *   3. Manuales que tienen asignado a ESTE agente: uno => titular; varios => conflicto (red de seguridad D7).
+     *   4. Sin titular manual, entre los AUTOMATICOS vigentes gana el de menor (log_alta, id_previsita).
+     *      Si hay mas de uno y alguna antiguedad no es valida no se inventa otro criterio: conflicto.
+     *   5. Sin candidatos (todos manuales y ninguno tiene al agente): sin titular.
+     *
+     * @param array $participantes [ ['id_previsita' => int, 'inicio' => 'Y-m-d', 'fin' => 'Y-m-d', 'log_alta' => ?string, 'agentes' => int[]], ... ]
+     * @return array ['tipo' => 'titular', 'id_previsita' => int, 'causa' => 'asignacion_manual'|'antiguedad'|'unico']
+     *             | ['tipo' => 'sin_titular']
+     *             | ['tipo' => 'conflicto', 'motivo' => 'asignacion_manual_duplicada'|'antiguedad_indeterminada', 'seguimientos' => int[]]
+     */
+    function seguimientoJornalesResolverTitular(string $fecha, int $idAgente, array $participantes): array
+    {
+        $manuales = [];
+        $automaticos = [];
+        foreach ($participantes as $participante) {
+            if ($fecha < (string)$participante['inicio'] || $fecha > (string)$participante['fin']) {
+                continue;
+            }
+            $asignados = array_map('intval', $participante['agentes'] ?? []);
+            if ($asignados === []) {
+                $automaticos[(int)$participante['id_previsita']] = $participante;
+            } elseif (in_array($idAgente, $asignados, true)) {
+                $manuales[(int)$participante['id_previsita']] = $participante;
+            }
+        }
+
+        if (count($manuales) === 1) {
+            return ['tipo' => 'titular', 'id_previsita' => (int)array_key_first($manuales), 'causa' => 'asignacion_manual'];
+        }
+        if (count($manuales) > 1) {
+            $ids = array_keys($manuales);
+            sort($ids);
+
+            return ['tipo' => 'conflicto', 'motivo' => 'asignacion_manual_duplicada', 'seguimientos' => $ids];
+        }
+        if (!$automaticos) {
+            return ['tipo' => 'sin_titular'];
+        }
+        if (count($automaticos) === 1) {
+            return ['tipo' => 'titular', 'id_previsita' => (int)array_key_first($automaticos), 'causa' => 'unico'];
+        }
+
+        foreach ($automaticos as $participante) {
+            if (!seguimientoJornalesAntiguedadValida($participante['log_alta'] ?? null)) {
+                $ids = array_keys($automaticos);
+                sort($ids);
+
+                return ['tipo' => 'conflicto', 'motivo' => 'antiguedad_indeterminada', 'seguimientos' => $ids];
+            }
+        }
+
+        $ids = array_keys($automaticos);
+        usort($ids, static function (int $a, int $b) use ($automaticos): int {
+            return [(string)$automaticos[$a]['log_alta'], $a] <=> [(string)$automaticos[$b]['log_alta'], $b];
+        });
+
+        return ['tipo' => 'titular', 'id_previsita' => $ids[0], 'causa' => 'antiguedad'];
+    }
+}
+
 if (!function_exists('seguimientoJornalesImputar')) {
     /**
      * Orquestacion pura (sin BD) del calculo sobre datos ya leidos.
@@ -561,11 +644,13 @@ if (!function_exists('seguimientoJornalesImputar')) {
      *   'novedades'    => [id_usuario => [fecha => [codigos...]]],
      *   'fichajes'     => [id_usuario => [fecha => [fichajes normalizados...]]],
      *   'multiplicadores' => [CODIGO => paga],
-     *   'otros'        => [ ['id_previsita' => int, 'inicio' => 'Y-m-d', 'fin' => 'Y-m-d'], ... ]
-     * ]  (otros = demas Seguimientos con la MISMA obra, para detectar doble imputacion D7)
+     *   'participantes' => [ ['id_previsita' => int, 'inicio' => 'Y-m-d', 'fin' => 'Y-m-d', 'log_alta' => ?string, 'agentes' => int[]], ... ]
+     * ]  (participantes = Seguimientos elegibles de la MISMA obra, INCLUIDO el propio. Sin participantes no hay
+     *     resolucion de titularidad. Modo manual = el propio participante tiene agentes asignados vigentes.)
      */
     function seguimientoJornalesImputar(array $e): array
     {
+        $idPrevisita = (int)($e['id_previsita'] ?? 0);
         $idObra = (int)$e['id_obra'];
         $tallerId = $e['taller_id'] ?? null;
         $totalRaw = 0.0;
@@ -576,20 +661,60 @@ if (!function_exists('seguimientoJornalesImputar')) {
         }
         $conteos = ['novedades' => 0, 'fichajes' => 0, 'jornadas_computables' => 0];
 
+        // Titularidad (v2.0): el propio Seguimiento participa siempre con el periodo evaluado.
+        $participantes = [];
+        $asignadosPropios = [];
+        foreach ($e['participantes'] ?? [] as $participante) {
+            if ((int)$participante['id_previsita'] === $idPrevisita) {
+                $asignadosPropios = array_map('intval', $participante['agentes'] ?? []);
+                continue;
+            }
+            $participantes[] = $participante;
+        }
+        $resolverTitularidad = !empty($e['participantes']);
+        if ($resolverTitularidad) {
+            $propioLogAlta = null;
+            foreach ($e['participantes'] as $participante) {
+                if ((int)$participante['id_previsita'] === $idPrevisita) {
+                    $propioLogAlta = $participante['log_alta'] ?? null;
+                }
+            }
+            $participantes[] = [
+                'id_previsita' => $idPrevisita,
+                'inicio' => $e['inicio'],
+                'fin' => $e['fin'],
+                'log_alta' => $propioLogAlta,
+                'agentes' => $asignadosPropios,
+            ];
+        }
+        $modoManual = $asignadosPropios !== [];
+        $titularidad = [
+            'cedidas' => ['jornadas' => 0, 'por_antiguedad' => 0, 'por_asignacion_manual' => 0, 'seguimientos' => []],
+            'sin_titular' => ['jornadas' => 0],
+            'conflictos' => ['jornadas' => 0, 'seguimientos' => []],
+        ];
+
         foreach ($e['agentes'] as $agente) {
             $idAgente = (int)$agente['id_usuario'];
-            $agentes[$idAgente] = [
-                'id_usuario' => $idAgente,
-                'nombre' => (string)$agente['nombre'],
-                'utilizados_raw' => 0.0,
-                'jornadas_imputadas' => 0,
-                'pendientes_cuantificables' => ['jornadas' => 0, 'jornales_raw' => 0.0],
-                'jornadas_indeterminadas' => 0,
-            ];
+            // En modo manual solo se computan los agentes asignados; los demas se evaluan unicamente para
+            // informar jornadas sin titular (no generan consumo, desglose ni pendientes en este Seguimiento).
+            $esPropio = !$modoManual || in_array($idAgente, $asignadosPropios, true);
+            if ($esPropio) {
+                $agentes[$idAgente] = [
+                    'id_usuario' => $idAgente,
+                    'nombre' => (string)$agente['nombre'],
+                    'utilizados_raw' => 0.0,
+                    'jornadas_imputadas' => 0,
+                    'pendientes_cuantificables' => ['jornadas' => 0, 'jornales_raw' => 0.0],
+                    'jornadas_indeterminadas' => 0,
+                ];
+            }
 
             $fichajesAgente = $e['fichajes'][$idAgente] ?? [];
-            foreach ($fichajesAgente as $lista) {
-                $conteos['fichajes'] += count($lista);
+            if ($esPropio) {
+                foreach ($fichajesAgente as $lista) {
+                    $conteos['fichajes'] += count($lista);
+                }
             }
 
             $analisisPorFecha = [];
@@ -606,33 +731,60 @@ if (!function_exists('seguimientoJornalesImputar')) {
                 if ($fecha < $e['inicio'] || $fecha > $e['fin']) {
                     continue;
                 }
-                $conteos['novedades'] += count($codigos);
+                if ($esPropio) {
+                    $conteos['novedades'] += count($codigos);
+                }
 
                 $novedad = seguimientoJornalesResolverNovedadDia($codigos, $e['multiplicadores']);
                 $res = seguimientoJornalesClasificarJornada($novedad, $analisisPorFecha[$fecha] ?? $analisisVacio, $idObra);
                 if ($res['accion'] === 'omitir') {
                     continue;
                 }
+
+                // v2.0: la titularidad se resuelve ANTES de imputar o clasificar como pendiente, de modo que ni los
+                // consumos ni los pendientes ordinarios se dupliquen entre Seguimientos de la misma obra.
+                $seguimientosConflicto = [];
+                if ($resolverTitularidad) {
+                    $titular = seguimientoJornalesResolverTitular($fecha, $idAgente, $participantes);
+                    if ($titular['tipo'] === 'sin_titular') {
+                        $titularidad['sin_titular']['jornadas']++;
+                        continue;
+                    }
+                    if ($titular['tipo'] === 'titular' && (int)$titular['id_previsita'] !== $idPrevisita) {
+                        if ($esPropio) {
+                            $titularidad['cedidas']['jornadas']++;
+                            $titularidad['cedidas'][$titular['causa'] === 'asignacion_manual' ? 'por_asignacion_manual' : 'por_antiguedad']++;
+                            $titularidad['cedidas']['seguimientos'][(int)$titular['id_previsita']] = true;
+                        }
+                        continue;
+                    }
+                    if ($titular['tipo'] === 'conflicto') {
+                        if (!in_array($idPrevisita, $titular['seguimientos'], true)) {
+                            continue; // el conflicto no involucra a este Seguimiento
+                        }
+                        // Red de seguridad D7: no se contabiliza en ninguno de los Seguimientos involucrados.
+                        $seguimientosConflicto = array_values(array_diff($titular['seguimientos'], [$idPrevisita]));
+                        $titularidad['conflictos']['jornadas']++;
+                        foreach ($seguimientosConflicto as $idOtro) {
+                            $titularidad['conflictos']['seguimientos'][$idOtro] = true;
+                        }
+                    }
+                }
+                if (!$esPropio) {
+                    continue; // modo manual: agente no asignado, sin consumo ni pendientes en este Seguimiento
+                }
                 $conteos['jornadas_computables']++;
 
                 $motivo = $res['motivo'];
                 $jornales = null;
-                $seguimientosConflicto = [];
 
                 if ($res['accion'] === 'imputar') {
                     $jornales = (float)$res['equivalente'] * (float)$res['proporcion'];
-
-                    // D7: la misma jornada de esta obra cae en el periodo de otro Seguimiento.
-                    foreach ($e['otros'] ?? [] as $otro) {
-                        if ($fecha >= $otro['inicio'] && $fecha <= $otro['fin']) {
-                            $seguimientosConflicto[] = (int)$otro['id_previsita'];
-                        }
-                    }
-                    if ($seguimientosConflicto) {
-                        $motivo = 'conflicto_entre_seguimientos';
-                    }
                 } elseif (!$res['indeterminado'] && $res['equivalente'] !== null) {
                     $jornales = (float)$res['equivalente'];
+                }
+                if ($seguimientosConflicto) {
+                    $motivo = 'conflicto_entre_seguimientos';
                 }
 
                 if ($res['accion'] === 'imputar' && !$seguimientosConflicto) {
@@ -657,11 +809,19 @@ if (!function_exists('seguimientoJornalesImputar')) {
             }
         }
 
+        foreach (['cedidas', 'conflictos'] as $clave) {
+            $ids = array_keys($titularidad[$clave]['seguimientos']);
+            sort($ids);
+            $titularidad[$clave]['seguimientos'] = $ids;
+        }
+
         return [
             'utilizados_raw' => $totalRaw,
             'agentes' => array_values($agentes),
             'pendientes' => array_values($pendientes),
             'conteos' => $conteos,
+            'modo' => $modoManual ? 'manual' : 'automatico',
+            'titularidad' => $titularidad,
         ];
     }
 }
@@ -760,6 +920,10 @@ if (!function_exists('seguimientoJornalesRespuestaBase')) {
             'pendientes' => [],
             'seguimientos_en_conflicto' => [],
             'registros' => ['novedades' => 0, 'fichajes' => 0],
+            // v2.0 (modelo hibrido). null = no determinado (el calculo no llego a evaluar la titularidad).
+            'modo' => null,
+            'asignacion_manual' => null,
+            'titularidad' => null,
         ];
     }
 }
@@ -793,6 +957,60 @@ if (!function_exists('seguimientoJornalesNoDisponible')) {
             'disponible' => false,
             'mensaje' => seguimientoJornalesMensajeEstado($estado),
         ]);
+    }
+}
+
+if (!function_exists('seguimientoJornalesConstruirParticipantes')) {
+    /**
+     * Agrupa las filas (una por Seguimiento y agente asignado vigente) en participantes con periodo resuelto (D1/D2).
+     * Los Seguimientos con periodo invalido o sin OC historica no compiten, salvo el propio, que usa el periodo
+     * evaluado. Salida ordenada por id_previsita (determinista, independiente del orden SQL).
+     *
+     * @param array $filas filas: id_previsita, fecha_finalizacion, inicio, log_alta, id_agente (puede ser null)
+     * @param array $periodoPropio periodo ok del Seguimiento evaluado
+     * @return array [ ['id_previsita' => int, 'inicio' => string, 'fin' => string, 'log_alta' => ?string, 'agentes' => int[]], ... ]
+     */
+    function seguimientoJornalesConstruirParticipantes(array $filas, int $idPrevisitaPropio, array $periodoPropio, string $hoy): array
+    {
+        $porId = [];
+        foreach ($filas as $fila) {
+            $id = (int)$fila['id_previsita'];
+            if (!isset($porId[$id])) {
+                if ($id === $idPrevisitaPropio) {
+                    $periodo = $periodoPropio;
+                } else {
+                    $periodo = seguimientoJornalesResolverPeriodo(
+                        isset($fila['inicio']) ? (string)$fila['inicio'] : null,
+                        ($fila['fecha_finalizacion'] ?? null) !== null ? (string)$fila['fecha_finalizacion'] : null,
+                        $hoy
+                    );
+                }
+                if (!$periodo['ok']) {
+                    continue;
+                }
+                $porId[$id] = [
+                    'id_previsita' => $id,
+                    'inicio' => (string)$periodo['inicio'],
+                    'fin' => (string)$periodo['fin'],
+                    'log_alta' => ($fila['log_alta'] ?? null) !== null ? (string)$fila['log_alta'] : null,
+                    'agentes' => [],
+                ];
+            }
+            if (($fila['id_agente'] ?? null) !== null) {
+                $porId[$id]['agentes'][(int)$fila['id_agente']] = (int)$fila['id_agente'];
+            }
+        }
+        ksort($porId);
+
+        $participantes = [];
+        foreach ($porId as $participante) {
+            $ids = array_values($participante['agentes']);
+            sort($ids);
+            $participante['agentes'] = $ids;
+            $participantes[] = $participante;
+        }
+
+        return $participantes;
     }
 }
 
@@ -836,6 +1054,47 @@ if (!function_exists('seguimientoJornalesCalcularPeriodoEnConexion')) {
             'issss',
             [$idObra, $periodo['inicio'], $periodo['fin'], seguimientoJornalesFechaAnterior($periodo['inicio']), $diaPosterior]
         );
+
+        // v2.0: la asignacion manual requiere la columna seguimiento_agentes.vigente (migracion D). Un fallo SQL al
+        // comprobarla NO se interpreta como ausencia: la excepcion llega al estado 'error' de quien invoca.
+        $vigenciaDisponible = seguimientoAgentesVigenciaDisponibleEnConexion($db);
+
+        // Seguimientos elegibles de la misma obra (INCLUIDO el propio) con su antiguedad (previsitas.log_alta) y sus
+        // asignaciones manuales vigentes: una sola consulta agrupada, sin N+1. El propio se incluye aunque este
+        // eliminado (se puede consultar); los demas no compiten si estan eliminados. Cualquier otro estado compite.
+        $selectAgente = $vigenciaDisponible ? 'sa.id_usuario AS id_agente' : 'NULL AS id_agente';
+        $joinAgente = $vigenciaDisponible
+            ? 'LEFT JOIN seguimiento_agentes sa ON sa.id_previsita = so.id_previsita AND sa.vigente = 1'
+            : '';
+        $filasParticipantes = seguimientoAgentesEjecutarFilas(
+            $db,
+            "
+            SELECT so.id_previsita, so.fecha_finalizacion, oc.inicio, p.log_alta, {$selectAgente}
+            FROM seguimiento_obras so
+            INNER JOIN (
+                SELECT id_previsita, DATE(MIN(created_at)) AS inicio
+                FROM ordenes_compra
+                GROUP BY id_previsita
+            ) oc ON oc.id_previsita = so.id_previsita
+            INNER JOIN previsitas p ON p.id_previsita = so.id_previsita
+            {$joinAgente}
+            WHERE so.id_obra = ?
+              AND (so.id_previsita = ? OR UPPER(TRIM(p.estado_visita)) <> 'ELIMINADA')
+            ",
+            'ii',
+            [$idObra, $idPrevisita]
+        );
+        $participantes = seguimientoJornalesConstruirParticipantes($filasParticipantes, $idPrevisita, $periodo, $hoy);
+        $asignadosPropios = [];
+        foreach ($participantes as $participante) {
+            if ($participante['id_previsita'] === $idPrevisita) {
+                $asignadosPropios = $participante['agentes'];
+            }
+        }
+        $modoManual = $asignadosPropios !== [];
+        $parcial['modo'] = $modoManual ? 'manual' : 'automatico';
+        $parcial['asignacion_manual'] = ['disponible' => $vigenciaDisponible, 'agentes_vigentes' => count($asignadosPropios)];
+
         if (!$filasFichajes) {
             return seguimientoJornalesNoDisponible('sin_registros', $parcial);
         }
@@ -843,13 +1102,16 @@ if (!function_exists('seguimientoJornalesCalcularPeriodoEnConexion')) {
         $agentes = [];
         $fichajes = [];
         $fichajesEnPeriodo = 0;
+        $hayFichajesPropios = false;
         foreach ($filasFichajes as $fila) {
             $idUsuario = (int)$fila['obas_id_usuario'];
             $agentes[$idUsuario] ??= ['id_usuario' => $idUsuario, 'nombre' => seguimientoAgentesNombre($fila, $idUsuario)];
             $fecha = (string)$fila['obas_fecha'];
             $fichajes[$idUsuario][$fecha][] = seguimientoJornalesNormalizarFichaje($fila);
-            if ($fecha >= $periodo['inicio'] && $fecha <= $periodo['fin']) {
+            // En modo manual solo cuentan los registros de los agentes asignados.
+            if ((!$modoManual || in_array($idUsuario, $asignadosPropios, true)) && $fecha >= $periodo['inicio'] && $fecha <= $periodo['fin']) {
                 $fichajesEnPeriodo++;
+                $hayFichajesPropios = true;
             }
         }
 
@@ -879,38 +1141,6 @@ if (!function_exists('seguimientoJornalesCalcularPeriodoEnConexion')) {
             $novedades[(int)$fila['id_usuario']][(string)$fila['fecha']][] = (string)$fila['novedad_codigo'];
         }
 
-        // D7: otros Seguimientos de la misma obra con un inicio historico, cualquiera sea el estado actual de su OC.
-        $otros = [];
-        $filasOtros = seguimientoAgentesEjecutarFilas(
-            $db,
-            "
-            SELECT so.id_previsita, so.fecha_finalizacion, oc.inicio
-            FROM seguimiento_obras so
-            INNER JOIN (
-                SELECT id_previsita, DATE(MIN(created_at)) AS inicio
-                FROM ordenes_compra
-                GROUP BY id_previsita
-            ) oc ON oc.id_previsita = so.id_previsita
-            INNER JOIN previsitas p ON p.id_previsita = so.id_previsita
-            WHERE so.id_obra = ?
-              AND so.id_previsita <> ?
-              AND UPPER(TRIM(p.estado_visita)) <> 'ELIMINADA'
-            ",
-            'ii',
-            [$idObra, $idPrevisita]
-        );
-        foreach ($filasOtros as $fila) {
-            $otroPeriodo = seguimientoJornalesResolverPeriodo(
-                (string)$fila['inicio'],
-                $fila['fecha_finalizacion'] !== null ? (string)$fila['fecha_finalizacion'] : null,
-                $hoy
-            );
-            if (!$otroPeriodo['ok']) {
-                continue;
-            }
-            $otros[] = ['id_previsita' => (int)$fila['id_previsita'], 'inicio' => $otroPeriodo['inicio'], 'fin' => $otroPeriodo['fin']];
-        }
-
         $resultado = seguimientoJornalesImputar([
             'id_previsita' => $idPrevisita,
             'id_obra' => $idObra,
@@ -921,7 +1151,7 @@ if (!function_exists('seguimientoJornalesCalcularPeriodoEnConexion')) {
             'novedades' => $novedades,
             'fichajes' => $fichajes,
             'multiplicadores' => $multiplicadores,
-            'otros' => $otros,
+            'participantes' => $participantes,
         ]);
 
         $agentesSalida = [];
@@ -962,6 +1192,14 @@ if (!function_exists('seguimientoJornalesCalcularPeriodoEnConexion')) {
         }
         $seguimientosConflicto = array_values(array_unique($seguimientosConflicto));
         sort($seguimientosConflicto);
+
+        $parcial['titularidad'] = $resultado['titularidad'];
+
+        // Modo manual: sin fichajes de los agentes asignados no hay datos sobre los cuales calcular. Se informa igual
+        // la titularidad (jornadas sin titular, conflictos) y el modo, que no cambia por falta de registros.
+        if ($modoManual && !$hayFichajesPropios) {
+            return seguimientoJornalesNoDisponible('sin_registros', $parcial);
+        }
 
         $estado = $agentesSalida ? 'disponible' : 'sin_jornales';
 

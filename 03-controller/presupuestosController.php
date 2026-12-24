@@ -390,6 +390,8 @@ function poblarDatableAll($tds, $via, $filtro, $perfil, $deleteIcon, $rangoTiemp
    $all_registros = modGetAllRegistros($filtro, $rangoTiempo, $busqueda, $origenFechaRango);
    // Indicador de obra: una lectura agrupada para el listado.
    $indicadoresObra = perfilPuedeAdministrarAgentesSeguimiento($perfil) ? seguimientoObraIndicadores() : [];
+   // v2.0: modo de cada Seguimiento (manual = al menos una asignacion de agente vigente), en una sola lectura.
+   $indicadoresAgentes = perfilPuedeAdministrarAgentesSeguimiento($perfil) ? seguimientoAgentesIndicadores() : ['disponible' => false, 'manuales' => []];
 
    // Filtro "Aut. pend.": seguimientos con autorizacion de Pedido de materiales pendiente.
    // Solo lo aplican los perfiles que ven la alerta en el panel (consulta; no otorga permiso de autorizar).
@@ -798,6 +800,20 @@ function poblarDatableAll($tds, $via, $filtro, $perfil, $deleteIcon, $rangoTiemp
 			if (perfilPuedeAdministrarAgentesSeguimiento($perfil)) {
 				$ocCargadaFila = ($estadoOrdenCompraCalculado['estado'] ?? '') === 'cargada';
 				$tieneObra = isset($indicadoresObra[(int)$value_all_registros['id_previsita']]);
+				$modoManual = isset($indicadoresAgentes['manuales'][(int)$value_all_registros['id_previsita']]);
+
+				// v2.0: gris = modo automatico, verde = modo manual (el color no es el unico indicador: tooltip y modal lo dicen).
+				// Con OC cargada se puede abrir para asignar; sin ella, solo si ya hay asignaciones vigentes (consultar y quitar).
+				if ($ocCargadaFila || $modoManual) {
+					$filas .= '<i class="v-icon-accion p-1 fa-solid fa-people-roof"
+								style="color:'.($modoManual ? '#288329' : '#6C757D').';"
+								data-accion="asignar_agentes"
+								data-modo="'.($modoManual ? 'manual' : 'automatico').'"
+								data-id="'.$value_all_registros['id_previsita'].'"
+								data-toggle="tooltip"
+								title="'.($modoManual ? 'Asignaci&oacute;n de agentes: modo manual' : 'Asignaci&oacute;n de agentes: modo autom&aacute;tico').'"></i>';
+				}
+
 
 				if ($ocCargadaFila || $tieneObra) {
 					$filas .= '<i class="v-icon-accion '.($tieneObra ? 'text-success' : 'text-warning').' p-1 fa-solid fa-location-dot"

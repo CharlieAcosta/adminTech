@@ -863,7 +863,41 @@ try {
             case 'seguimientoAgentesObtener':
             case 'seguimientoAgentesAsignar':
             case 'seguimientoAgentesQuitar':
-                responderJsonPresupuesto(['ok' => false, 'msg' => 'La asignacion manual de agentes fue retirada.'], 410);
+                // v2.0 (modelo hibrido): asignacion manual de agentes de un Seguimiento (persistencia inmediata).
+                // Perfil, estado de la OC, obra vinculada, agente y superposiciones se revalidan en el servidor
+                // en cada operacion. Se recuperan las acciones de v1.7 (commit 732e86a) con vigencia y bloqueo por obra.
+                [$idPrevisitaAgentes, $actorAgentes] = validarSolicitudAgentesSeguimiento();
+
+                $idAgenteSolicitud = null;
+                if ($funcion !== 'seguimientoAgentesObtener') {
+                    $idAgenteSolicitud = leerEnteroPositivoSolicitudPresupuesto('id_usuario');
+                    if ($idAgenteSolicitud === null) {
+                        responderJsonPresupuesto(['ok' => false, 'msg' => 'Agente invalido.'], 422);
+                    }
+                }
+
+                try {
+                    if ($funcion === 'seguimientoAgentesAsignar') {
+                        $resultadoAgentes = seguimientoAgentesAsignar($idPrevisitaAgentes, $idAgenteSolicitud, $actorAgentes);
+                    } elseif ($funcion === 'seguimientoAgentesQuitar') {
+                        $resultadoAgentes = seguimientoAgentesQuitar($idPrevisitaAgentes, $idAgenteSolicitud, $actorAgentes);
+                    } else {
+                        $resultadoAgentes = seguimientoAgentesObtener($idPrevisitaAgentes);
+                    }
+                } catch (Throwable $eAgentes) {
+                    error_log($funcion . ': ' . $eAgentes->getMessage());
+                    responderJsonPresupuesto(['ok' => false, 'msg' => 'No se pudo completar la operacion con los agentes.'], 500);
+                }
+
+                if (empty($resultadoAgentes['ok'])) {
+                    responderJsonPresupuesto(['ok' => false, 'msg' => (string)$resultadoAgentes['msg']], (int)$resultadoAgentes['status']);
+                }
+
+                responderJsonPresupuesto([
+                    'ok' => true,
+                    'msg' => (string)$resultadoAgentes['msg'],
+                    'data' => $resultadoAgentes['data'],
+                ]);
 
             case 'seguimientoObraObtener':
             case 'seguimientoObraAsignar':
