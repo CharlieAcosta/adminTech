@@ -194,6 +194,82 @@ Referencias de implementacion:
 - **ADMINTECH — Normalización integral de codificación UTF-8.** Requerimiento independiente pendiente: se detectaron datos almacenados con codificación incorrecta y conexiones PHP con distintos juegos de caracteres.
 - **ADMINTECH — Seguridad integral.** Requerimiento independiente y prioritario por la deuda técnica identificada. La protección de `ordenes_compra` frente a escrituras genéricas no lo reemplaza.
 
+### Panel de analítica v2.1
+
+**Estado.** Cerrada y publicada en la rama `dashboard-analityc`. Está pendiente de integrar en `dev` y no se desplegó en producción. No requiere migraciones nuevas. La v2.1 identifica exclusivamente al Panel de analítica y no modifica la versión general de ADMINTECH.
+
+#### Objetivo funcional
+
+- El Panel de analítica se abre ahora para todos los perfiles que ya tienen acceso al módulo **Seguimiento de obra**, con el mismo criterio que el listado. No amplía el acceso al módulo.
+- La información monetaria del Panel queda reservada a `Super Administrador` y `Administrador`. Los demás perfiles con acceso ven únicamente la información operativa.
+- Consultar el Panel no otorga permisos de escritura, asignación de agentes, vinculación de obras, edición de fechas, autorización de materiales ni modificación de órdenes de compra.
+
+#### Matriz de permisos
+
+- **Super Administrador y Administrador:** acceso al Panel con información operativa y monetaria, para todos los Seguimientos del listado.
+- **Técnico y Técnico Administrativo:** acceso al Panel con información exclusivamente operativa, para todos los Seguimientos del listado. Se acepta también la escritura `Tecnico` sin acento.
+- **Administrativo:** acceso al Panel con información exclusivamente operativa, limitado a los Seguimientos de su bandeja existente (ver la sección siguiente).
+- **Operario, perfil desconocido o vacío y solicitud sin sesión:** sin acceso al Panel. Se aplica denegación segura.
+- La autorización monetaria es un permiso independiente (`perfilPuedeVerImportesPanelAnaliticaSeguimiento`): no reutiliza los de administrar agentes ni autorizar materiales, aunque hoy coincidan los perfiles. El acceso general al Panel se resuelve con el mismo helper que el icono del listado, de modo que ambos no pueden diferir.
+
+#### Restricción del Administrativo
+
+- Puede consultar el Panel de un Seguimiento solo si ese Seguimiento figura en su bandeja: previsitas Programadas, Reprogramadas o Vencidas, y previsitas Ejecutadas cuya orden de compra está habilitada. Los filtros de tiempo, búsqueda y estado del listado no son reglas de autorización.
+- El servidor lo verifica individualmente en cada consulta (`perfilPuedeConsultarSeguimientoEnPanelAnaliticaEnConexion`). La regla pura es `seguimientoEstaEnBandejaAdministrativa`. Un Seguimiento fuera de la bandeja, inexistente o eliminado se responde como no encontrado (HTTP 404), sin revelar su existencia. Cualquier error al evaluar la elegibilidad deniega el acceso.
+- La elegibilidad reproduce la lógica del listado (último presupuesto, estado comercial activo según el modo del circuito y orden de compra activa más reciente). Debe mantenerse consistente con el listado si este cambia.
+
+#### Seguridad del Panel
+
+- **Perfil efectivo verificado en el servidor.** En cada consulta se relee al usuario de la sesión desde la base de datos. Un usuario inexistente, no activo o eliminado no tiene acceso (HTTP 401). Si el permiso no puede verificarse, se deniega (HTTP 403). El perfil guardado en la sesión no es la fuente de la decisión y nunca se toma un perfil, un indicador de visibilidad ni un identificador de usuario enviados por el navegador.
+- **Simulador del Super Administrador.** Se respeta el simulador legítimo de perfiles: el perfil simulado rige solo si el perfil real en la base es `Super Administrador` y el simulado es uno de los perfiles simulables. Una sesión de otro perfil con datos de simulación manipulados conserva su perfil real.
+- **Proyección por lista blanca.** Para los perfiles sin importes, la respuesta se arma con `proyectarDashboardSeguimientoOperativo`, que copia solo los campos enumerados de forma explícita. Se aplica después de calcular la respuesta completa, no altera ninguna regla de cálculo y no modifica la entrada. Un campo nuevo que se agregue a la respuesta completa no llega a esos perfiles hasta que se incorpore a la lista de forma deliberada.
+- **Campos excluidos, ausentes y no sustituidos.** Para los perfiles sin importes se omiten el monto presupuestado y su moneda, el importe presupuestado, el saldo y el excedente monetarios de Materiales, el importe de cada línea de Jornales, los importes totales, saldo y excedente monetarios de Jornales y el valor promedio del jornal. Esos campos no se reemplazan por cero, `null`, N/D ni asteriscos: no existen en la respuesta. Las cantidades, saldos y excedentes en cantidades, porcentajes, estado de consumo, desglose por agente, pendientes, titularidad, modo, duración del circuito y el porcentaje de Materiales solicitados se conservan.
+- **Contrato de la respuesta.** `{ ok, visibilidad_monetaria, data }`. Solo el valor booleano `true` habilita la presentación monetaria en la interfaz. Para `Super Administrador` y `Administrador`, `data` es idéntico al de la v2.0 con los mismos datos de entrada.
+- **Sin almacenamiento.** Todas las respuestas del Panel, de éxito o de error, llevan `Cache-Control: no-store, private` y `Pragma: no-cache`.
+- **Solicitudes obsoletas y errores.** Se conserva el tratamiento de solicitudes obsoletas y el reinicio del modal en cada apertura. Una respuesta lenta de otro Seguimiento no sobrescribe el Panel abierto y un error no deja información monetaria anterior visible. Si el servidor informa que se perdió el permiso, el modal pasa a la versión operativa y no vuelve a mostrar importes hasta recargar la página. El navegador no guarda respuestas del Panel en `localStorage`, `sessionStorage` ni cookies.
+
+#### Interfaz
+
+- **Con importes (`Super Administrador` y `Administrador`).** Cuatro tarjetas superiores, nueve indicadores de Jornales (cinco y cuatro en escritorio), diez columnas en Materiales, cinco columnas en el detalle de Jornales, importes y totales completos, y la nota del valor promedio del jornal. Es el diseño de la v2.0 sin cambios.
+- **Operativa (demás perfiles autorizados).** Tres tarjetas superiores de ancho uniforme, sin la tarjeta Monto presupuestado. Seis indicadores de Jornales: Presupuestado, Utilizado, Saldo, Excedido, Consumo y Estado. Siete columnas en Materiales y cuatro en el detalle de Jornales. Sin importes, totales monetarios, nota de valorización, encabezados monetarios, tarjetas vacías ni mensajes de acceso restringido. El marcado se genera en el servidor según el permiso, de modo que el HTML de estos perfiles no incluye elementos monetarios, y los marcadores de carga, vacío y error ajustan su `colspan` a las columnas reales de cada tabla.
+- **Responsive.** En la versión operativa, a 1.440 px los seis indicadores ocupan una fila, a 900 px se distribuyen tres más tres y a 390 px dos más dos más dos. La versión con importes conserva la distribución de la v2.0 en los tres anchos. Se mantienen colores, tipografías y reglas semánticas de las v1.9 y v2.0.
+
+#### Versionado del JavaScript
+
+- El listado (`01-views/seguimiento_de_obra_listado.php`) carga `presupuestosAcciones.js` con el parámetro `?v=` calculado con `filemtime` sobre el propio archivo, el mismo patrón que ya se usa para `custom.css` en el formulario de Seguimiento. Evita que un navegador reutilice el JavaScript de una versión anterior frente a un servidor que ya responde con el contrato nuevo.
+- El valor depende de la fecha de modificación del archivo: un despliegue que conserve una fecha de modificación antigua no cambiaría el parámetro. No se modificó la política general de caché de ADMINTECH ni la ubicación de la etiqueta.
+
+#### Compatibilidad
+
+- No requiere migraciones nuevas y conserva todas las anteriores, incluida la migración D de la v2.0.
+- Conserva el modelo híbrido de la v2.0 (modos manual y automático, titularidad, D7 y H4), el cálculo de Jornales, la valorización, la fecha de finalización y las reglas de imputación. La proyección operativa se aplica después del cálculo.
+- No modifica los permisos de escritura ni los de otros módulos. Los Técnicos conservan sin cambios su acceso a Presupuestos, Materiales y demás módulos.
+
+#### Evidencia de validación
+
+Se distinguen las pruebas según su procedencia.
+
+- **Pruebas puras, dobles y fixtures (sin MySQL real).** 38 comprobaciones PHP puras de los helpers, el perfil efectivo, la regla de bandeja y la proyección. 20 comprobaciones HTTP del controlador real con dobles solo para el acceso a la base de datos. 37 comprobaciones visuales en Chrome con fixtures. En total, 95. Se ejecutaron antes de contar con el entorno de DESA.
+- **MySQL real (DESA, solo lectura).** El código real del perfil efectivo se ejecutó con usuarios activos, desactivados, eliminados e inexistentes, perfil vacío, simulador y disfraz manipulado. El SQL de la bandeja del Administrativo coincidió en 588 de 588 Seguimientos con la lógica del listado. Los caminos que DESA no tenía (Programada, Reprogramada, orden de compra pendiente, observada o anulada, historial comercial de cada modo y varios presupuestos) se verificaron con tablas temporales de sesión, que no persisten datos.
+- **Regresión contra v2.0 (MySQL real).** Sobre 588 Seguimientos, 490 con datos y 98 nulos (los eliminados), `data` resultó idéntico al de la v2.0 en las 490 respuestas, y la proyección operativa equivale a la respuesta de la v2.0 sin las rutas monetarias. Las 151 rutas de claves de la respuesta son las mismas en ambas versiones.
+- **Chrome real con datos reales del modelo.** 48 comprobaciones con el modal renderizado por PHP 8.1.34, el JavaScript real y respuestas reales del modelo (transporte simulado, sin sesión autenticada): versión con importes idéntica a la de la v2.0, versión operativa sin ningún texto ni atributo monetario, estados de carga, vacío y error, respuestas obsoletas, pérdida de permiso y los anchos de 1.440, 900 y 390 px.
+- **Apache real.** Respuesta 401 con las cabeceras de no almacenamiento ante solicitudes sin sesión, incluidos intentos de ampliar permisos mediante parámetros POST y GET y una cookie de sesión inventada. El JavaScript versionado se sirve con el mismo contenido que la URL sin versión.
+- **Navegador real y caché.** En un Chrome aislado, la URL sin versión se reutilizó desde la caché sin consultar al servidor; la URL con `?v=` distinto se descargó de nuevo; con la misma URL versionada se reutilizó la caché; y un parámetro nuevo provocó otra descarga.
+- **Sesión autenticada supervisada.** El responsable validó el Panel con una sesión real, recorriendo los seis perfiles mediante el simulador del Super Administrador (no con seis cuentas independientes): 72 consultas HTTP autenticadas sin fugas monetarias, denegación del Operario, restricción efectiva del Administrativo, cabeceras correctas en las respuestas 200, 403, 404 y 422, prueba controlada de parámetros enviados por el cliente y carga del JavaScript versionado. El perfil original se restauró al finalizar.
+
+#### Limitaciones y pendientes
+
+- La confidencialidad implementada corresponde al Panel de analítica y a su canal de consulta. No es una restricción de toda la aplicación: otros módulos y mecanismos de lectura genéricos no se modificaron.
+- **ADMINTECH — Seguridad integral.** Requerimiento independiente y prioritario. La restricción del Panel no lo reemplaza.
+- **ADMINTECH — Normalización integral de codificación UTF-8.** Requerimiento independiente pendiente.
+- La elegibilidad del Administrativo reproduce la lógica del listado y debe mantenerse consistente con él.
+- Los anchos de 900 y 390 px se validaron en pruebas de navegador aisladas, no en la sesión autenticada final.
+- La respuesta HTTP 500 se validó con pruebas aisladas: no se provocaron errores deliberados en DESA.
+- Si se pierde el permiso con la página abierta, el modal solo degrada a la versión operativa; volver a ver importes requiere recargar la página.
+- El versionado por `filemtime` depende de la fecha de modificación del archivo. El formulario de Seguimiento también carga `presupuestosAcciones.js`, sin versión, y el listado conserva la etiqueta del script después del cierre del documento.
+- Un usuario activo con perfil vacío recibe HTTP 401 en lugar de 403. Las previsitas con estado de visita nulo no aparecen en el listado, pero los perfiles con acceso completo pueden consultarlas en el Panel por acceso directo (comportamiento heredado de la v2.0).
+- Las limitaciones de la v2.0 siguen vigentes.
+
 ### Pedido de Materiales - Reglas de botones e iconos
 
 - **BRP - Realizar pedido**

@@ -667,8 +667,8 @@ function resetearModalDashboardSeguimiento() {
         $modal.find(`[data-dashboard-kpi="${kpi}"]`).text('-');
     });
     renderizarCircuitoDashboardSeguimiento({}, '-');
-    $('#dashboardSeguimientoMaterialesBody').html('<tr><td colspan="10" class="text-center text-muted">Cargando datos...</td></tr>');
-    $('#dashboardSeguimientoJornalesBody').html('<tr><td colspan="5" class="text-center text-muted">Cargando datos...</td></tr>');
+    $('#dashboardSeguimientoMaterialesBody').html(`<tr><td colspan="${columnasTablaDashboardSeguimiento('#dashboardSeguimientoMaterialesBody')}" class="text-center text-muted">Cargando datos...</td></tr>`);
+    $('#dashboardSeguimientoJornalesBody').html(`<tr><td colspan="${columnasTablaDashboardSeguimiento('#dashboardSeguimientoJornalesBody')}" class="text-center text-muted">Cargando datos...</td></tr>`);
     resetearJornalesAnaliticaDashboardSeguimiento('Cargando datos...');
     $('#dashboardSeguimientoAutorizacionesBody').html('<span class="text-muted">Cargando datos...</span>');
     $modal.find('.dashboard-seguimiento-nota').remove();
@@ -685,7 +685,36 @@ function resetearModalDashboardSeguimiento() {
     $('#dashboardSeguimientoEstadoCarga').addClass('d-none').removeClass('text-danger').text('');
 }
 
-function renderizarMaterialesDashboardSeguimiento(materiales, meta, moneda) {
+// v2.1: informacion monetaria del Panel. Solo se muestra si el SERVIDOR lo autoriza en la respuesta
+// (visibilidad_monetaria === true) y el marcado contiene los elementos monetarios; ante cualquier otro valor el Panel
+// queda en su version operativa (sin importes). Los elementos monetarios se marcan con data-panel-monetario.
+function columnasTablaDashboardSeguimiento(selectorCuerpo) {
+    const columnas = $(selectorCuerpo).closest('table').find('thead th').length;
+    return columnas > 0 ? columnas : 1;
+}
+
+function marcadoPanelConImportesDashboardSeguimiento() {
+    return $('#modalDashboardSeguimiento [data-panel-monetario]').length > 0;
+}
+
+// Deja el modal en su version operativa: tres tarjetas superiores, seis indicadores de Jornales y tablas sin columnas
+// monetarias. Elimina los elementos monetarios del DOM (no los oculta). Idempotente.
+function convertirModalDashboardSeguimientoAOperativo() {
+    const $modal = $('#modalDashboardSeguimiento');
+    const $resumen = $('#dashboardSeguimientoJornalesResumen');
+
+    $resumen.find('.dashboard-jornales-kpis--cantidades')
+        .addClass('dashboard-jornales-kpis--seis')
+        .append($resumen.find('[data-jornal-kpi="estado"]'));
+    $modal.find('[data-dashboard-kpi="monto_presupuestado"]').closest('[data-panel-monetario]').remove();
+    $modal.find('[data-panel-monetario]').remove();
+    $modal.find('.row').has('[data-dashboard-kpi="inicio"]').children('.col-lg-3').removeClass('col-lg-3').addClass('col-lg-4');
+    $modal.find('tbody td[colspan]').each(function () {
+        $(this).attr('colspan', columnasTablaDashboardSeguimiento($(this).closest('tbody')));
+    });
+}
+
+function renderizarMaterialesDashboardSeguimiento(materiales, meta, moneda, conImportes) {
     const $body = $('#dashboardSeguimientoMaterialesBody');
     const $contenedor = $body.closest('.table-responsive');
     meta = meta || {};
@@ -705,7 +734,7 @@ function renderizarMaterialesDashboardSeguimiento(materiales, meta, moneda) {
     }
 
     if (!Array.isArray(materiales) || !materiales.length) {
-        $body.html('<tr><td colspan="10" class="text-center text-muted">Sin materiales presupuestados</td></tr>');
+        $body.html(`<tr><td colspan="${columnasTablaDashboardSeguimiento('#dashboardSeguimientoMaterialesBody')}" class="text-center text-muted">Sin materiales presupuestados</td></tr>`);
         return;
     }
 
@@ -731,9 +760,9 @@ function renderizarMaterialesDashboardSeguimiento(materiales, meta, moneda) {
             ${construirCeldaCantidadResaltadaDashboardSeguimiento(fila.saldo, unidad, 'text-success')}
             ${construirCeldaCantidadResaltadaDashboardSeguimiento(fila.excedido, unidad, 'text-danger')}
             <td class="${clasePorcentaje}">${escapeHtmlDocumentoEmitido(porcentaje)}</td>
-            <td class="text-right">${escapeHtmlDocumentoEmitido(formatearImporteDashboardSeguimiento(fila.importe_presupuestado, moneda))}</td>
+            ${conImportes === true ? `<td class="text-right">${escapeHtmlDocumentoEmitido(formatearImporteDashboardSeguimiento(fila.importe_presupuestado, moneda))}</td>
             ${construirCeldaImporteResaltadoDashboardSeguimiento(fila.saldo_importe, moneda, 'text-success', sinSolicitado)}
-            ${construirCeldaImporteResaltadoDashboardSeguimiento(fila.excedido_importe, moneda, 'text-danger', sinSolicitado)}
+            ${construirCeldaImporteResaltadoDashboardSeguimiento(fila.excedido_importe, moneda, 'text-danger', sinSolicitado)}` : ''}
             <td class="text-center">${construirBadgeEstadoMaterialDashboardSeguimiento(fila.estado)}</td>
         </tr>`;
     }).join(''));
@@ -787,7 +816,7 @@ function resetearJornalesAnaliticaDashboardSeguimiento(mensajeResumen) {
     $('#dashboardSeguimientoJornalesAgentesBody').empty();
 }
 
-function renderizarResumenJornalesDashboardSeguimiento(analitica, moneda) {
+function renderizarResumenJornalesDashboardSeguimiento(analitica, moneda, conImportes) {
     const resumen = analitica.resumen || null;
     const $resumen = $('#dashboardSeguimientoJornalesResumen');
     const $valorNota = $('#dashboardSeguimientoJornalesValorNota');
@@ -822,9 +851,11 @@ function renderizarResumenJornalesDashboardSeguimiento(analitica, moneda) {
         saldo: [cantidad('saldo'), tonoPositivo('saldo', 'verde')],
         excedido: [cantidad('excedido'), tonoPositivo('excedido', 'rojo')],
         consumo: [porcentaje, tonoConsumo],
-        importe_presupuestado: [importe('importe_presupuestado'), tonoInformativo('importe_presupuestado', 'petroleo')],
-        saldo_importe: [importe('saldo_importe'), tonoPositivo('saldo_importe', 'verde')],
-        excedido_importe: [importe('excedido_importe'), tonoPositivo('excedido_importe', 'rojo-intenso')],
+        ...(conImportes === true ? {
+            importe_presupuestado: [importe('importe_presupuestado'), tonoInformativo('importe_presupuestado', 'petroleo')],
+            saldo_importe: [importe('saldo_importe'), tonoPositivo('saldo_importe', 'verde')],
+            excedido_importe: [importe('excedido_importe'), tonoPositivo('excedido_importe', 'rojo-intenso')]
+        } : {}),
         estado: [excedido ? 'Excedido' : (dentro ? 'Dentro del presupuesto' : 'No disponible'), excedido ? 'rojo' : 'gris']
     };
     Object.entries(indicadores).forEach(function ([campo, [valor, tono]]) {
@@ -836,7 +867,11 @@ function renderizarResumenJornalesDashboardSeguimiento(analitica, moneda) {
     $resumen.find('[data-jornales-resumen-aviso]').text('').addClass('d-none');
     $resumen.find('[data-jornales-resumen-kpis]').removeClass('d-none');
 
-    // Los importes llegan calculados del servidor: aqui solo se muestran.
+    // Los importes llegan calculados del servidor: aqui solo se muestran (solo con autorizacion monetaria).
+    if (conImportes !== true) {
+        $valorNota.addClass('d-none').text('');
+        return;
+    }
     const sinValor = resumen.valor_promedio_jornal === null || resumen.valor_promedio_jornal === undefined;
     const valor = sinValor ? 'N/D' : formatearImporteDashboardSeguimiento(resumen.valor_promedio_jornal, moneda);
     $valorNota
@@ -943,12 +978,12 @@ function renderizarTitularidadJornalesDashboardSeguimiento(analitica) {
     }).join('')).removeClass('d-none');
 }
 
-function renderizarJornalesDashboardSeguimiento(jornales, moneda, analitica) {
+function renderizarJornalesDashboardSeguimiento(jornales, moneda, analitica, conImportes) {
     const $body = $('#dashboardSeguimientoJornalesBody');
     const lineas = Array.isArray(jornales) ? jornales : [];
 
     if (!lineas.length) {
-        $body.html('<tr><td colspan="5" class="text-center text-muted">Sin jornales presupuestados</td></tr>');
+        $body.html(`<tr><td colspan="${columnasTablaDashboardSeguimiento('#dashboardSeguimientoJornalesBody')}" class="text-center text-muted">Sin jornales presupuestados</td></tr>`);
     } else {
         const filas = lineas.map(function (fila) {
             return `<tr>
@@ -956,7 +991,7 @@ function renderizarJornalesDashboardSeguimiento(jornales, moneda, analitica) {
             <td class="text-center">${escapeHtmlDocumentoEmitido(formatearNumeroDashboardSeguimiento(fila.personas, 4))}</td>
             <td class="text-center">${escapeHtmlDocumentoEmitido(formatearNumeroDashboardSeguimiento(fila.dias, 0))}</td>
             <td class="text-center">${escapeHtmlDocumentoEmitido(formatearNumeroDashboardSeguimiento(fila.jornales, 4))}</td>
-            <td class="text-right">${escapeHtmlDocumentoEmitido(formatearImporteDashboardSeguimiento(fila.importe_presupuestado, moneda))}</td>
+            ${conImportes === true ? `<td class="text-right">${escapeHtmlDocumentoEmitido(formatearImporteDashboardSeguimiento(fila.importe_presupuestado, moneda))}</td>` : ''}
         </tr>`;
         });
         // Fila total: no se suman Personas ni Días (sin significado funcional); el importe solo si es determinable.
@@ -967,7 +1002,7 @@ function renderizarJornalesDashboardSeguimiento(jornales, moneda, analitica) {
             <td></td>
             <td></td>
             <td class="text-center">${escapeHtmlDocumentoEmitido(formatearNumeroDashboardSeguimiento(total.jornales, 4))}</td>
-            <td class="text-right">${escapeHtmlDocumentoEmitido(formatearImporteDashboardSeguimiento(total.importe, moneda))}</td>
+            ${conImportes === true ? `<td class="text-right">${escapeHtmlDocumentoEmitido(formatearImporteDashboardSeguimiento(total.importe, moneda))}</td>` : ''}
         </tr>`);
         }
         $body.html(filas.join(''));
@@ -1009,7 +1044,7 @@ function renderizarJornalesDashboardSeguimiento(jornales, moneda, analitica) {
         $aviso.addClass('d-none').text('');
     }
 
-    renderizarResumenJornalesDashboardSeguimiento(analitica, moneda);
+    renderizarResumenJornalesDashboardSeguimiento(analitica, moneda, conImportes);
     renderizarAgentesJornalesDashboardSeguimiento(analitica);
     renderizarPendientesJornalesDashboardSeguimiento(analitica);
     renderizarTitularidadJornalesDashboardSeguimiento(analitica);
@@ -1078,11 +1113,16 @@ function renderizarCircuitoDashboardSeguimiento(data, vacio = 'N/D') {
     });
 }
 
-function renderizarDashboardSeguimiento(data) {
+function renderizarDashboardSeguimiento(data, visibilidadMonetaria) {
     const $modal = $('#modalDashboardSeguimiento');
     const ident = data.identificacion || {};
     const kpis = data.kpis || {};
-    const monto = kpis.monto_presupuestado || {};
+    // Solo el booleano true (comunicado por el servidor) habilita lo monetario, y solo si el marcado lo contiene.
+    const conImportes = visibilidadMonetaria === true && marcadoPanelConImportesDashboardSeguimiento();
+    if (!conImportes) {
+        convertirModalDashboardSeguimientoAOperativo();
+    }
+    const monto = conImportes ? (kpis.monto_presupuestado || {}) : {};
 
     $('#modalDashboardSeguimientoContexto [data-dashboard-field="id_previsita"]').text(ident.id_previsita || '-');
     $modal.find('[data-dashboard-field="cliente"]').text(ident.cliente || '-');
@@ -1095,15 +1135,17 @@ function renderizarDashboardSeguimiento(data) {
             ? '-'
             : `${kpis.dias_transcurridos} ${Number(kpis.dias_transcurridos) === 1 ? 'día' : 'días'}`
     );
-    $modal.find('[data-dashboard-kpi="monto_presupuestado"]').text(
-        monto.valor === null || monto.valor === undefined
-            ? '-'
-            : `${monto.moneda ? monto.moneda + ' ' : ''}${formatearNumeroDashboardSeguimiento(monto.valor, 2)}`
-    );
+    if (conImportes) {
+        $modal.find('[data-dashboard-kpi="monto_presupuestado"]').text(
+            monto.valor === null || monto.valor === undefined
+                ? '-'
+                : `${monto.moneda ? monto.moneda + ' ' : ''}${formatearNumeroDashboardSeguimiento(monto.valor, 2)}`
+        );
+    }
 
     renderizarCircuitoDashboardSeguimiento(data);
-    renderizarMaterialesDashboardSeguimiento(data.materiales, data.materiales_meta, monto.moneda);
-    renderizarJornalesDashboardSeguimiento(data.jornales, monto.moneda, data.jornales_analitica);
+    renderizarMaterialesDashboardSeguimiento(data.materiales, data.materiales_meta, monto.moneda, conImportes);
+    renderizarJornalesDashboardSeguimiento(data.jornales, monto.moneda, data.jornales_analitica, conImportes);
     renderizarAutorizacionesDashboardSeguimiento(data.autorizaciones);
 }
 
@@ -1113,8 +1155,8 @@ function mostrarErrorDashboardSeguimiento(mensaje) {
         .removeClass('d-none')
         .addClass('text-danger')
         .text(mensaje);
-    $('#dashboardSeguimientoMaterialesBody').html('<tr><td colspan="10" class="text-center text-muted">-</td></tr>');
-    $('#dashboardSeguimientoJornalesBody').html('<tr><td colspan="5" class="text-center text-muted">-</td></tr>');
+    $('#dashboardSeguimientoMaterialesBody').html(`<tr><td colspan="${columnasTablaDashboardSeguimiento('#dashboardSeguimientoMaterialesBody')}" class="text-center text-muted">-</td></tr>`);
+    $('#dashboardSeguimientoJornalesBody').html(`<tr><td colspan="${columnasTablaDashboardSeguimiento('#dashboardSeguimientoJornalesBody')}" class="text-center text-muted">-</td></tr>`);
     resetearJornalesAnaliticaDashboardSeguimiento('-');
     $('#dashboardSeguimientoAutorizacionesBody').html('<span class="text-muted">-</span>');
 }
@@ -1145,7 +1187,7 @@ function cargarDashboardSeguimiento(idPrevisita) {
                 return;
             }
             $estado.addClass('d-none').text('');
-            renderizarDashboardSeguimiento(response.data);
+            renderizarDashboardSeguimiento(response.data, response.visibilidad_monetaria);
         },
         error: function (xhr, estado) {
             if (estado === 'abort' || !esVigente()) {

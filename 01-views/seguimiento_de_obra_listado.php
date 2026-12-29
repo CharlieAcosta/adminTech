@@ -1159,4 +1159,4 @@ if ($estadoOrdenCompraInicialSeguimiento === 'pendientes_previsita') {
 
 </body>
 </html>
-<script src="../07-funciones_js/presupuestosAcciones.js"></script>
+<script src="../07-funciones_js/presupuestosAcciones.js?v=<?php echo (int)@filemtime(__DIR__ . '/../07-funciones_js/presupuestosAcciones.js'); ?>"></script>

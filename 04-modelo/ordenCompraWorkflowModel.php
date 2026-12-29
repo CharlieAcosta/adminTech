@@ -84,10 +84,49 @@ if (!function_exists('puedeAutorizarPedidoMateriales')) {
 
 if (!function_exists('perfilPuedeVerPanelAnaliticaSeguimiento')) {
     /**
-     * Acceso TEMPORAL al Panel de analitica de Seguimiento: solo Administrador o superior.
-     * Se usa tanto para mostrar el icono del listado como para autorizar el endpoint.
+     * v2.1: acceso al Panel de analitica de Seguimiento = acceso al modulo (mismo conjunto que el listado). No otorga
+     * permisos de escritura ni de importes. Se usa tanto para mostrar el icono del listado como para autorizar el
+     * endpoint. El Administrativo solo puede consultar los Seguimientos de su bandeja (ver
+     * perfilPuedeConsultarSeguimientoEnPanelAnaliticaEnConexion()).
      */
     function perfilPuedeVerPanelAnaliticaSeguimiento(?string $perfil): bool
+    {
+        return perfilPuedeConsultarListadoSeguimiento($perfil);
+    }
+}
+
+if (!function_exists('resolverPerfilEfectivoDesdeUsuarioYSimulacion')) {
+    /**
+     * v2.1. Perfil efectivo a partir de la FILA ACTUAL del usuario en la base y del estado del simulador de acceso de la
+     * sesion (disfrazController). Funcion pura. Usuario inexistente, no Activo o eliminado => null. El perfil simulado solo
+     * rige si el perfil REAL es Super Administrador y es uno de los perfiles simulables; en cualquier otro caso rige el real.
+     */
+    function resolverPerfilEfectivoDesdeUsuarioYSimulacion(?array $usuario, $disfraz): ?string
+    {
+        if (!$usuario || (string)($usuario['estado'] ?? '') !== 'Activo' || (string)($usuario['log_accion'] ?? '') === 'eliminar') {
+            return null;
+        }
+
+        $perfilReal = normalizarPerfilOrdenCompraSeguimiento($usuario['perfil'] ?? null);
+        if (
+            $perfilReal === 'Super Administrador'
+            && is_array($disfraz)
+            && !empty($disfraz['activo'])
+            && in_array((string)($disfraz['perfil_disfraz'] ?? ''), ['Administrador', 'Administrativo', 'Técnico', 'Tecnico Administrativo', 'Operario'], true)
+        ) {
+            return (string)$disfraz['perfil_disfraz'];
+        }
+
+        return $perfilReal;
+    }
+}
+
+if (!function_exists('perfilPuedeVerImportesPanelAnaliticaSeguimiento')) {
+    /**
+     * v2.1: unicos perfiles que ven informacion monetaria en el Panel. Permiso independiente: no se reutilizan los de
+     * administrar agentes ni autorizar materiales aunque hoy coincidan los perfiles. Perfil desconocido o vacio => false.
+     */
+    function perfilPuedeVerImportesPanelAnaliticaSeguimiento(?string $perfil): bool
     {
         return in_array(
             normalizarPerfilOrdenCompraSeguimiento($perfil),
@@ -272,6 +311,119 @@ if (!function_exists('perfilPuedeAccederSeguimientoOrdenCompra')) {
         }
 
         return perfilPuedeAccederSoloOrdenCompra($perfil) && !empty($estadoOrdenCompra['habilitada']);
+    }
+}
+
+if (!function_exists('seguimientoEstaEnBandejaAdministrativa')) {
+    /**
+     * v2.1. Elegibilidad de un Seguimiento NO eliminado para la bandeja del Administrativo: la misma que aplica
+     * poblarDatableAll() fila por fila (presupuestosController.php). Es consultable si la previsita es administrativa
+     * (Programada, Reprogramada o Vencida) o si esta Ejecutada y su OC esta habilitada ('habilitada' de
+     * resolverEstadoOrdenCompraCalculado). Los filtros de tiempo, busqueda y estado del listado no son autorizacion.
+     * Funcion pura.
+     */
+    function seguimientoEstaEnBandejaAdministrativa(?string $estadoVisita, array $estadoOrdenCompra): bool
+    {
+        $estado = strtoupper(trim((string)$estadoVisita));
+        if (in_array($estado, ['PROGRAMADA', 'REPROGRAMADA', 'VENCIDA'], true)) {
+            return true;
+        }
+
+        return $estado === 'EJECUTADA' && !empty($estadoOrdenCompra['habilitada']);
+    }
+}
+
+if (!function_exists('perfilPuedeConsultarSeguimientoEnPanelAnaliticaEnConexion')) {
+    /**
+     * v2.1. Autorizacion del Panel para UN Seguimiento. Los perfiles de seguimiento completo ven todos los registros
+     * del listado (no hay filtro por usuario), igual que aqui. El Administrativo solo los de su bandeja: se reproduce el
+     * estado de OC del listado (ultimo presupuesto, estado comercial activo segun el modo del circuito y OC activa
+     * cargada/observada mas reciente). Seguimiento inexistente, eliminado, no elegible o cualquier error => false
+     * (denegacion segura; el llamador responde como un Seguimiento inexistente para no revelar su existencia).
+     */
+    function perfilPuedeConsultarSeguimientoEnPanelAnaliticaEnConexion(mysqli $db, ?string $perfil, int $idPrevisita): bool
+    {
+        if ($idPrevisita <= 0 || !perfilPuedeVerPanelAnaliticaSeguimiento($perfil)) {
+            return false;
+        }
+        if (!perfilPuedeAccederSoloOrdenCompra($perfil)) {
+            return true;
+        }
+
+        try {
+            $stmt = mysqli_prepare($db, 'SELECT estado_visita FROM previsitas WHERE id_previsita = ? LIMIT 1');
+            if (!$stmt) {
+                return false;
+            }
+            mysqli_stmt_bind_param($stmt, 'i', $idPrevisita);
+            mysqli_stmt_execute($stmt);
+            $res = mysqli_stmt_get_result($stmt);
+            $previsita = $res ? mysqli_fetch_assoc($res) : null;
+            mysqli_stmt_close($stmt);
+            if (!$previsita) {
+                return false;
+            }
+
+            $estadoOrdenCompra = resolverEstadoOrdenCompraCalculado(null);
+            if (strtoupper(trim((string)($previsita['estado_visita'] ?? ''))) === 'EJECUTADA') {
+                if (!function_exists('obtenerModoActivoCircuitoComercialPresupuestos')) {
+                    return false;
+                }
+                $modo = normalizarModoEnvioMailPresupuestos(obtenerModoActivoCircuitoComercialPresupuestos());
+                $columnaComercial = columnaEstadoComercialPresupuestoPorModo($modo);
+                if (!preg_match('/^[a-z_]{1,64}$/', $columnaComercial)) {
+                    return false;
+                }
+                $tieneColumna = columna_existe($db, 'presupuestos', $columnaComercial);
+
+                $stmt = mysqli_prepare(
+                    $db,
+                    'SELECT id_presupuesto, ' . ($tieneColumna ? "`{$columnaComercial}`" : "'' ") . ' AS estado_comercial_columna
+                     FROM presupuestos WHERE id_previsita = ? ORDER BY id_presupuesto DESC LIMIT 1'
+                );
+                if (!$stmt) {
+                    return false;
+                }
+                mysqli_stmt_bind_param($stmt, 'i', $idPrevisita);
+                mysqli_stmt_execute($stmt);
+                $res = mysqli_stmt_get_result($stmt);
+                $presupuesto = $res ? mysqli_fetch_assoc($res) : null;
+                mysqli_stmt_close($stmt);
+
+                $estadoComercial = '';
+                $ordenCompraActiva = null;
+                if ($presupuesto) {
+                    $idPresupuesto = (int)$presupuesto['id_presupuesto'];
+                    $datos = [$columnaComercial => (string)($presupuesto['estado_comercial_columna'] ?? '')];
+                    if (tabla_existe($db, 'presupuesto_historial_comercial')) {
+                        $stmt = mysqli_prepare(
+                            $db,
+                            'SELECT estado_resultante FROM presupuesto_historial_comercial
+                             WHERE id_presupuesto = ? AND modo_circuito = ? ORDER BY id_historial_comercial DESC LIMIT 1'
+                        );
+                        if (!$stmt) {
+                            return false;
+                        }
+                        mysqli_stmt_bind_param($stmt, 'is', $idPresupuesto, $modo);
+                        mysqli_stmt_execute($stmt);
+                        $res = mysqli_stmt_get_result($stmt);
+                        $historial = $res ? mysqli_fetch_assoc($res) : null;
+                        mysqli_stmt_close($stmt);
+                        $datos[$modo === 'smtp' ? 'ultimo_estado_historial_comercial_smtp' : 'ultimo_estado_historial_comercial_simulacion']
+                            = (string)($historial['estado_resultante'] ?? '');
+                    }
+                    $estadoComercial = obtenerEstadoComercialActivoDesdePresupuesto($datos, $modo);
+                    $ordenCompraActiva = obtenerOrdenCompraActivaPorPresupuestoEnConexion($db, $idPresupuesto);
+                }
+                $estadoOrdenCompra = resolverEstadoOrdenCompraCalculado($estadoComercial, $ordenCompraActiva);
+            }
+
+            return seguimientoEstaEnBandejaAdministrativa((string)$previsita['estado_visita'], $estadoOrdenCompra);
+        } catch (Throwable $e) {
+            error_log('perfilPuedeConsultarSeguimientoEnPanelAnaliticaEnConexion: ' . $e->getMessage());
+
+            return false;
+        }
     }
 }
 

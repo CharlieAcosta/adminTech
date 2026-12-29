@@ -646,3 +646,152 @@ if (!function_exists('obtenerDatosDashboardSeguimiento')) {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// v2.1: proyeccion operativa del Panel (sin informacion monetaria) para los perfiles que no ven importes.
+// Lista BLANCA explicita por esquema: solo se transmiten los campos enumerados. Un campo nuevo (monetario o no) que se
+// agregue a la respuesta completa NO llega a los perfiles inferiores hasta que se incorpore aqui de forma deliberada.
+// Se aplica DESPUES de calcular la respuesta completa: no altera ninguna funcion matematica ni el modelo hibrido.
+// Los campos monetarios omitidos NO se reemplazan por cero, null, N/D ni cadenas vacias: estan ausentes.
+// ---------------------------------------------------------------------------------------------
+
+if (!function_exists('dashboardSeguimientoProyectarPorEsquema')) {
+    /**
+     * Esquema: true = escalar o null; 'lista' = lista de escalares; ['*' => esquema] = cada elemento de una coleccion;
+     * array asociativo = solo las claves enumeradas. Un valor que no corresponde al esquema se omite (no se copia).
+     * Un objeto opcional ausente (null) se conserva como null.
+     *
+     * @param bool $incluir se pone en false si el valor debe omitirse
+     * @return mixed
+     */
+    function dashboardSeguimientoProyectarPorEsquema($valor, $esquema, bool &$incluir = true)
+    {
+        $incluir = true;
+
+        if ($esquema === true) {
+            if (is_scalar($valor) || $valor === null) {
+                return $valor;
+            }
+            $incluir = false;
+
+            return null;
+        }
+        if ($esquema === 'lista') {
+            if (!is_array($valor)) {
+                $incluir = false;
+
+                return null;
+            }
+
+            return array_values(array_filter($valor, static fn($v): bool => is_scalar($v) || $v === null));
+        }
+        if (!is_array($esquema)) {
+            $incluir = false;
+
+            return null;
+        }
+        if ($valor === null) {
+            return null;
+        }
+        if (!is_array($valor)) {
+            $incluir = false;
+
+            return null;
+        }
+
+        $salida = [];
+        if (array_key_exists('*', $esquema)) {
+            foreach ($valor as $clave => $elemento) {
+                $incluirElemento = true;
+                $proyectado = dashboardSeguimientoProyectarPorEsquema($elemento, $esquema['*'], $incluirElemento);
+                if ($incluirElemento) {
+                    $salida[$clave] = $proyectado;
+                }
+            }
+
+            return $salida;
+        }
+        foreach ($esquema as $clave => $subesquema) {
+            if (!array_key_exists($clave, $valor)) {
+                continue;
+            }
+            $incluirClave = true;
+            $proyectado = dashboardSeguimientoProyectarPorEsquema($valor[$clave], $subesquema, $incluirClave);
+            if ($incluirClave) {
+                $salida[$clave] = $proyectado;
+            }
+        }
+
+        return $salida;
+    }
+}
+
+if (!function_exists('dashboardSeguimientoEsquemaOperativo')) {
+    // Campos del Panel autorizados para perfiles sin permiso de importes (ver proyectarDashboardSeguimientoOperativo).
+    function dashboardSeguimientoEsquemaOperativo(): array
+    {
+        return [
+            'identificacion' => [
+                'id_previsita' => true, 'cliente' => true, 'cuit' => true, 'presupuesto' => true, 'tiene_presupuesto' => true,
+                'estado_actual' => ['etiqueta' => true, 'secundario' => true, 'motivo' => true],
+            ],
+            'kpis' => [
+                'inicio' => true,
+                'dias_transcurridos' => true,
+                'materiales_solicitados' => ['valor' => true, 'estado' => true, 'motivo' => true],
+            ],
+            'etapas' => ['*' => ['inicio' => true, 'fin' => true, 'dias' => true, 'estado' => true, 'motivo' => true]],
+            'materiales' => ['*' => [
+                'material' => true, 'tarea_nro' => true, 'unidad' => true, 'presupuestado' => true, 'solicitado' => true,
+                'saldo' => true, 'excedido' => true, 'porcentaje' => true, 'estado' => true, 'adicional' => true,
+            ]],
+            'materiales_meta' => ['pedidos_confirmados' => true, 'pedidos_otro_presupuesto' => true, 'sin_historial_formal' => 'lista'],
+            'jornales' => ['*' => ['jornal' => true, 'tarea_nro' => true, 'personas' => true, 'dias' => true, 'jornales' => true]],
+            'jornales_analitica' => [
+                'estado' => true, 'disponible' => true, 'mensaje' => true,
+                'periodo' => ['inicio' => true, 'fin' => true, 'fin_informada' => true],
+                'obra' => ['id_obra' => true, 'nombre' => true],
+                'utilizados' => true,
+                'agentes' => ['*' => [
+                    'id_usuario' => true, 'nombre' => true, 'utilizados' => true, 'utilizados_menor_al_minimo' => true,
+                    'jornadas_imputadas' => true, 'jornadas_indeterminadas' => true,
+                    'pendientes_cuantificables' => ['jornadas' => true, 'jornales' => true],
+                ]],
+                'pendientes' => ['*' => [
+                    'motivo' => true, 'jornadas' => true, 'jornales_cuantificables' => true, 'jornadas_indeterminadas' => true,
+                    'seguimientos' => 'lista',
+                ]],
+                'seguimientos_en_conflicto' => 'lista',
+                'registros' => ['novedades' => true, 'fichajes' => true],
+                'modo' => true,
+                'asignacion_manual' => ['disponible' => true, 'agentes_vigentes' => true],
+                'titularidad' => [
+                    'cedidas' => ['jornadas' => true, 'por_antiguedad' => true, 'por_asignacion_manual' => true, 'seguimientos' => 'lista'],
+                    'sin_titular' => ['jornadas' => true],
+                    'conflictos' => ['jornadas' => true, 'seguimientos' => 'lista'],
+                ],
+                'presupuestado' => ['jornales' => true, 'lineas' => true],
+                'resumen' => [
+                    'presupuestados' => true, 'utilizados' => true, 'saldo' => true, 'excedido' => true,
+                    'menor_al_minimo' => ['utilizados' => true, 'saldo' => true, 'excedido' => true],
+                    'porcentaje' => true, 'estado_consumo' => true,
+                ],
+            ],
+            'autorizaciones' => ['pendientes' => true, 'autorizadas' => true, 'rechazadas' => true],
+        ];
+    }
+}
+
+if (!function_exists('proyectarDashboardSeguimientoOperativo')) {
+    /**
+     * Devuelve exclusivamente los campos operativos de la respuesta completa del Panel (lista blanca). Funcion pura.
+     * Sin importes, precios unitarios, valores promedio monetarios, moneda, subtotales ni totales monetarios.
+     */
+    function proyectarDashboardSeguimientoOperativo(array $datos): array
+    {
+        $incluir = true;
+        $proyectado = dashboardSeguimientoProyectarPorEsquema($datos, dashboardSeguimientoEsquemaOperativo(), $incluir);
+
+        return is_array($proyectado) ? $proyectado : [];
+    }
+}

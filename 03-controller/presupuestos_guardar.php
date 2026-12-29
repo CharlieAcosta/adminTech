@@ -148,6 +148,34 @@ if (!function_exists('validarSolicitudAgentesSeguimiento')) {
         ];
     }
 }
+
+if (!function_exists('obtenerPerfilEfectivoVerificadoSolicitudPresupuesto')) {
+    /**
+     * v2.1: perfil EFECTIVO del usuario de la sesion, verificado contra la base en CADA consulta (la sesion solo se
+     * refresca al cargar paginas). Nunca se toma un perfil enviado por el navegador. Usuario inexistente, no Activo o
+     * eliminado => null. Respeta el simulador de acceso (disfrazController): el perfil simulado solo rige si el perfil REAL
+     * en la base es Super Administrador y el simulado es uno de los perfiles simulables; en cualquier otro caso se usa el
+     * perfil real. No modifica la sesion.
+     */
+    function obtenerPerfilEfectivoVerificadoSolicitudPresupuesto(mysqli $db, int $idUsuario): ?string
+    {
+        if ($idUsuario <= 0) {
+            return null;
+        }
+
+        $stmt = mysqli_prepare($db, 'SELECT perfil, estado, log_accion FROM usuarios WHERE id_usuario = ? LIMIT 1');
+        if (!$stmt) {
+            throw new RuntimeException('No se pudo verificar el usuario.');
+        }
+        mysqli_stmt_bind_param($stmt, 'i', $idUsuario);
+        mysqli_stmt_execute($stmt);
+        $res = mysqli_stmt_get_result($stmt);
+        $usuario = $res ? mysqli_fetch_assoc($res) : null;
+        mysqli_stmt_close($stmt);
+
+        return resolverPerfilEfectivoDesdeUsuarioYSimulacion($usuario ?: null, $_SESSION['disfraz'] ?? null);
+    }
+}
 if (!function_exists('metadatosPublicosDocumentoAprobadoPresupuesto')) {
     function metadatosPublicosDocumentoAprobadoPresupuesto(array $documento): array
     {
@@ -832,19 +860,53 @@ try {
                 exit;
 
             case 'obtenerDashboardSeguimiento':
-                // Panel de analitica (solo lectura). Acceso temporal: Administrador o superior.
+                // Panel de analitica (solo lectura). v2.1: acceso = modulo Seguimiento de obra (el Administrativo solo a los
+                // Seguimientos de su bandeja); los importes solo para Administrador o superior (proyeccion por lista blanca).
+                // El perfil se verifica contra la base en cada consulta; nunca se acepta uno enviado por el navegador.
+                // La respuesta (exito o error) no se almacena en cache.
+                header('Cache-Control: no-store, private');
+                header('Pragma: no-cache');
+
                 $idUsuarioDashboard = (int)($_SESSION['usuario']['id_usuario'] ?? 0);
-                $perfilDashboard = obtenerPerfilUsuarioSolicitudPresupuesto();
-                if ($idUsuarioDashboard <= 0 || $perfilDashboard === '') {
+                if ($idUsuarioDashboard <= 0) {
+                    responderJsonPresupuesto(['ok' => false, 'msg' => 'No hay sesion de usuario activa.'], 401);
+                }
+
+                $dbDashboard = null;
+                $perfilDashboard = false;   // false = no verificable; null = usuario no activo
+                try {
+                    $dbDashboard = seguimientoAgentesAbrirConexion();
+                    $perfilDashboard = obtenerPerfilEfectivoVerificadoSolicitudPresupuesto($dbDashboard, $idUsuarioDashboard);
+                } catch (Throwable $eAccesoDashboard) {
+                    error_log('obtenerDashboardSeguimiento (perfil): ' . $eAccesoDashboard->getMessage());
+                }
+                if ($perfilDashboard === false) {
+                    if ($dbDashboard instanceof mysqli) {
+                        mysqli_close($dbDashboard);
+                    }
+                    responderJsonPresupuesto(['ok' => false, 'msg' => 'No se pudo verificar el permiso para consultar el Panel.'], 403);
+                }
+                if ($perfilDashboard === null || $perfilDashboard === '') {
+                    mysqli_close($dbDashboard);
                     responderJsonPresupuesto(['ok' => false, 'msg' => 'No hay sesion de usuario activa.'], 401);
                 }
                 if (!perfilPuedeVerPanelAnaliticaSeguimiento($perfilDashboard)) {
+                    mysqli_close($dbDashboard);
                     responderJsonPresupuesto(['ok' => false, 'msg' => 'El perfil no tiene permiso para consultar el Panel.'], 403);
                 }
 
                 $idPrevisitaDashboard = leerEnteroPositivoSolicitudPresupuesto('id_previsita');
                 if ($idPrevisitaDashboard === null) {
+                    mysqli_close($dbDashboard);
                     responderJsonPresupuesto(['ok' => false, 'msg' => 'Seguimiento invalido.'], 422);
+                }
+
+                // Acceso al Seguimiento solicitado: el Administrativo solo consulta los de su bandeja (se responde como
+                // inexistente para no revelar Seguimientos fuera de ella).
+                $seguimientoAutorizadoDashboard = perfilPuedeConsultarSeguimientoEnPanelAnaliticaEnConexion($dbDashboard, $perfilDashboard, $idPrevisitaDashboard);
+                mysqli_close($dbDashboard);
+                if (!$seguimientoAutorizadoDashboard) {
+                    responderJsonPresupuesto(['ok' => false, 'msg' => 'No se encontro el seguimiento solicitado.'], 404);
                 }
 
                 try {
@@ -858,7 +920,13 @@ try {
                     responderJsonPresupuesto(['ok' => false, 'msg' => 'No se encontro el seguimiento solicitado.'], 404);
                 }
 
-                responderJsonPresupuesto(['ok' => true, 'data' => $datosDashboard]);
+                // Permiso monetario independiente: solo Super Administrador y Administrador reciben `data` completo.
+                $verImportesDashboard = perfilPuedeVerImportesPanelAnaliticaSeguimiento($perfilDashboard);
+                if (!$verImportesDashboard) {
+                    $datosDashboard = proyectarDashboardSeguimientoOperativo($datosDashboard);
+                }
+
+                responderJsonPresupuesto(['ok' => true, 'visibilidad_monetaria' => $verImportesDashboard, 'data' => $datosDashboard]);
 
             case 'seguimientoAgentesObtener':
             case 'seguimientoAgentesAsignar':

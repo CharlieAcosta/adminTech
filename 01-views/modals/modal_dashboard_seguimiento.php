@@ -1,5 +1,19 @@
 <?php
 // ../01-views/modals/modal_dashboard_seguimiento.php
+// v2.1: la informacion monetaria (tarjeta de monto, columnas e indicadores de importes y nota de valorizacion) solo se
+// renderiza para Super Administrador y Administrador. Los demas perfiles reciben un marcado sin elementos monetarios; el
+// JavaScript se adapta ademas a la autorizacion que comunica el servidor en cada respuesta (visibilidad_monetaria).
+$panelConImportes = function_exists('perfilPuedeVerImportesPanelAnaliticaSeguimiento')
+    && perfilPuedeVerImportesPanelAnaliticaSeguimiento($_SESSION['usuario']['perfil'] ?? null);
+$panelColumnaSuperior = $panelConImportes ? 'col-lg-3' : 'col-lg-4';
+$panelColumnasMateriales = $panelConImportes ? 10 : 7;
+$panelColumnasJornales = $panelConImportes ? 5 : 4;
+$panelTarjetaEstadoJornales = <<<'HTML'
+                  <div class="dashboard-jornal-kpi" data-jornal-kpi="estado" data-tono="gris">
+                    <dt><i class="fas fa-info-circle" aria-hidden="true"></i> Estado</dt>
+                    <dd></dd>
+                  </div>
+HTML;
 ?>
 <style>
   /* Ancho local del Panel de analitica (no altera .modal-xl global ni otros modales). */
@@ -64,20 +78,24 @@
     overflow-wrap: anywhere;
   }
 
+<?php if ($panelConImportes) { ?>
   #dashboardSeguimientoJornalesResumen .dashboard-jornales-kpis--importes dd {
     font-size: clamp(1.125rem, 1.6vw, 1.375rem);
   }
+<?php } ?>
 
   #dashboardSeguimientoJornalesResumen [data-jornal-kpi="estado"] dd {
     font-size: clamp(1rem, 1.25vw, 1.125rem);
     text-transform: uppercase;
   }
 
+<?php if ($panelConImportes) { ?>
   @media (max-width: 575.98px) {
     #dashboardSeguimientoJornalesResumen .dashboard-jornales-kpis--importes {
       grid-template-columns: minmax(0, 1fr);
     }
   }
+<?php } ?>
 
   @media (min-width: 768px) {
     #dashboardSeguimientoJornalesResumen .dashboard-jornales-kpis--cantidades {
@@ -90,8 +108,19 @@
       grid-template-columns: repeat(5, minmax(0, 1fr));
     }
 
+<?php if ($panelConImportes) { ?>
+
     #dashboardSeguimientoJornalesResumen .dashboard-jornales-kpis--importes {
       grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, .85fr);
+    }
+<?php } ?>
+  }
+
+  /* v2.1 (version operativa): un unico grupo de seis indicadores. 1.200 px o mas: seis en una fila; 768 a 1.199 px:
+     tres y tres (regla existente); menos de 768 px: dos, dos y dos (regla base). */
+  @media (min-width: 1200px) {
+    #dashboardSeguimientoJornalesResumen .dashboard-jornales-kpis--cantidades.dashboard-jornales-kpis--seis {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
     }
   }
 </style>
@@ -146,7 +175,7 @@
         </div>
 
         <div class="row">
-          <div class="col-12 col-sm-6 col-lg-3">
+          <div class="col-12 col-sm-6 <?php echo $panelColumnaSuperior; ?>">
             <div class="info-box">
               <span class="info-box-icon bg-info elevation-1"><i class="fas fa-calendar-alt"></i></span>
               <div class="info-box-content">
@@ -156,7 +185,7 @@
             </div>
           </div>
 
-          <div class="col-12 col-sm-6 col-lg-3">
+          <div class="col-12 col-sm-6 <?php echo $panelColumnaSuperior; ?>">
             <div class="info-box">
               <span class="info-box-icon bg-success elevation-1"><i class="fas fa-clock"></i></span>
               <div class="info-box-content">
@@ -166,7 +195,8 @@
             </div>
           </div>
 
-          <div class="col-12 col-sm-6 col-lg-3">
+          <?php if ($panelConImportes) { ?>
+          <div class="col-12 col-sm-6 col-lg-3" data-panel-monetario>
             <div class="info-box">
               <span class="info-box-icon bg-warning elevation-1"><i class="fas fa-dollar-sign"></i></span>
               <div class="info-box-content">
@@ -175,8 +205,9 @@
               </div>
             </div>
           </div>
+          <?php } ?>
 
-          <div class="col-12 col-sm-6 col-lg-3">
+          <div class="col-12 col-sm-6 <?php echo $panelColumnaSuperior; ?>">
             <div class="info-box">
               <span class="info-box-icon bg-secondary elevation-1"><i class="fas fa-dolly-flatbed"></i></span>
               <div class="info-box-content">
@@ -281,14 +312,16 @@
                     <th class="text-center">Saldo</th>
                     <th class="text-center">Excedido</th>
                     <th class="text-center">%</th>
-                    <th class="text-center">Importe presupuestado</th>
-                    <th class="text-center">Saldo importe</th>
-                    <th class="text-center">Excedido importe</th>
+                    <?php if ($panelConImportes) { ?>
+                    <th class="text-center" data-panel-monetario>Importe presupuestado</th>
+                    <th class="text-center" data-panel-monetario>Saldo importe</th>
+                    <th class="text-center" data-panel-monetario>Excedido importe</th>
+                    <?php } ?>
                     <th class="text-center">Estado</th>
                   </tr>
                 </thead>
                 <tbody id="dashboardSeguimientoMaterialesBody">
-                  <tr><td colspan="10" class="text-center text-muted">Cargando datos...</td></tr>
+                  <tr><td colspan="<?php echo $panelColumnasMateriales; ?>" class="text-center text-muted">Cargando datos...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -314,7 +347,7 @@
             <div id="dashboardSeguimientoJornalesResumen" class="mb-2">
               <p class="text-center text-muted mb-0" data-jornales-resumen-aviso role="status">Cargando datos...</p>
               <div class="d-none" data-jornales-resumen-kpis>
-                <dl class="dashboard-jornales-kpis dashboard-jornales-kpis--cantidades">
+                <dl class="dashboard-jornales-kpis dashboard-jornales-kpis--cantidades<?php echo $panelConImportes ? '' : ' dashboard-jornales-kpis--seis'; ?>">
                   <div class="dashboard-jornal-kpi" data-jornal-kpi="presupuestados" data-tono="gris">
                     <dt><i class="fas fa-clipboard-list" aria-hidden="true"></i> Presupuestado</dt>
                     <dd></dd>
@@ -335,8 +368,10 @@
                     <dt><i class="fas fa-percent" aria-hidden="true"></i> Consumo</dt>
                     <dd></dd>
                   </div>
+<?php if (!$panelConImportes) { echo $panelTarjetaEstadoJornales . "\n"; } ?>
                 </dl>
-                <dl class="dashboard-jornales-kpis dashboard-jornales-kpis--importes">
+<?php if ($panelConImportes) { ?>
+                <dl class="dashboard-jornales-kpis dashboard-jornales-kpis--importes" data-panel-monetario>
                   <div class="dashboard-jornal-kpi" data-jornal-kpi="importe_presupuestado" data-tono="gris">
                     <dt><i class="fas fa-coins" aria-hidden="true"></i> Importe presupuestado</dt>
                     <dd></dd>
@@ -349,14 +384,14 @@
                     <dt><i class="fas fa-coins" aria-hidden="true"></i> Excedido importe</dt>
                     <dd></dd>
                   </div>
-                  <div class="dashboard-jornal-kpi" data-jornal-kpi="estado" data-tono="gris">
-                    <dt><i class="fas fa-info-circle" aria-hidden="true"></i> Estado</dt>
-                    <dd></dd>
-                  </div>
+<?php echo $panelTarjetaEstadoJornales . "\n"; ?>
                 </dl>
+<?php } ?>
               </div>
             </div>
-            <div id="dashboardSeguimientoJornalesValorNota" class="small text-muted mb-2 d-none"></div>
+<?php if ($panelConImportes) { ?>
+            <div id="dashboardSeguimientoJornalesValorNota" class="small text-muted mb-2 d-none" data-panel-monetario></div>
+<?php } ?>
 
             <div id="dashboardSeguimientoJornalesPendientes" class="alert alert-warning py-2 px-3 small mb-2 d-none" role="alert"></div>
 
@@ -384,11 +419,13 @@
                     <th class="text-center">Personas</th>
                     <th class="text-center">D&iacute;as</th>
                     <th class="text-center">Jornales presupuestados</th>
-                    <th class="text-center">Importe presupuestado</th>
+                    <?php if ($panelConImportes) { ?>
+                    <th class="text-center" data-panel-monetario>Importe presupuestado</th>
+                    <?php } ?>
                   </tr>
                 </thead>
                 <tbody id="dashboardSeguimientoJornalesBody">
-                  <tr><td colspan="5" class="text-center text-muted">Cargando datos...</td></tr>
+                  <tr><td colspan="<?php echo $panelColumnasJornales; ?>" class="text-center text-muted">Cargando datos...</td></tr>
                 </tbody>
               </table>
             </div>
